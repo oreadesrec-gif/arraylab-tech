@@ -33,6 +33,7 @@ struct MicState
     double phaseAmount = 1.0;           // 0..1: how much of the measured phase is taken out
     double phaseLowHz = 20.0, phaseHighHz = 2000.0; // higher up, phase between distant mics is rarely stable
     double phaseRotationDeg = 0.0;      // turns the whole microphone's phase by hand, to the degree
+    bool rotationOn = true;             // its own bypass: off, the value is kept but not applied
     bool peakLocked[kNumRefs] {};       // the user picked a delay by hand for this reference
     double peakLag[kNumRefs] {};
 

@@ -312,6 +312,25 @@ int main()
         check (info (spot[2]).applied.hasSuggestedRotation, "the analysis proposes a rotation for a phase-shifted spot");
     }
 
+    // One bypass per function: the delay can stay while the phase turn goes, and the reverse.
+    {
+        const double lined = info (spot[0]).applied.delayLms;
+        edit (spot[0], [] (MicState& m) { m.phaseRotationDeg = 40.0; });
+        const int tapsIn = info (spot[0]).applied.phaseTaps;
+        edit (spot[0], [] (MicState& m) { m.rotationOn = false; });
+        const auto phaseOut = info (spot[0]);
+        edit (spot[0], [] (MicState& m) { m.rotationOn = true; m.delayOn = false; });
+        const auto delayOut = info (spot[0]);
+        edit (spot[0], [] (MicState& m) { m.delayOn = true; m.phaseRotationDeg = 0.0; });
+        check (tapsIn > 0 && phaseOut.applied.phaseTaps == 0 && std::abs (phaseOut.applied.delayLms - lined) < 1e-9
+                   && std::abs (phaseOut.state.phaseRotationDeg - 40.0) < 1e-9, "bypass per function: phase turn out, the delay stays and the 40 degrees are remembered");
+        check (delayOut.applied.delayLms < 1e-9, "bypass per function: delay out, nothing is delayed");
+        edit (spot[1], [] (MicState& m) { m.polarityOn = false; m.flip = true; });
+        const int polarityOut = info (spot[1]).applied.polarity;
+        edit (spot[1], [] (MicState& m) { m.polarityOn = true; m.flip = false; });
+        check (polarityOut == 1 && info (spot[1]).applied.polarity == -1, "bypass per function: polarity out, as recorded even with a flip by hand; back in, corrected again");
+    }
+
     // A stereo pair is untouched until asked; then it pans like two pan pots.
     {
         const auto still = info (pairSpot).applied;

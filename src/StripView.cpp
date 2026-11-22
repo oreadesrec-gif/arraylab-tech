@@ -44,11 +44,18 @@ public:
         rotation.onValueChange = [this] { edit ([this] (MicState& m) { m.phaseRotationDeg = rotation.getValue(); }); };
         level.onValueChange = [this] { edit ([this] (MicState& m) { m.mixLevelDb = level.getValue(); }); };
 
-        for (auto* b : { &on, &flip, &solo, &lock, &byFreq })
+        for (auto* b : { &on, &flip, &solo, &lock, &byFreq, &delayIn, &polarityIn, &rotationIn })
         {
             b->setClickingTogglesState (true);
             addAndMakeVisible (*b);
         }
+
+        // One bypass per function: each keeps its value while it is out.
+        for (auto* b : { &delayIn, &polarityIn, &rotationIn })
+            b->setColour (juce::TextButton::buttonOnColourId, ui::good.darker (0.5f));
+        delayIn.onClick = [this] { edit ([this] (MicState& m) { m.delayOn = delayIn.getToggleState(); }); };
+        polarityIn.onClick = [this] { edit ([this] (MicState& m) { m.polarityOn = polarityIn.getToggleState(); }); };
+        rotationIn.onClick = [this] { edit ([this] (MicState& m) { m.rotationOn = rotationIn.getToggleState(); }); };
 
         // What the analysis measured: the one rotation that makes the sum fullest. A click uses it.
         measured.onClick = [this] { edit ([this] (MicState& m) { m.phaseRotationDeg = suggested; }); };
@@ -87,6 +94,7 @@ public:
         name.setColour (juce::Label::textColourId, isSelected ? ui::text : colour);
         for (juce::Component* c : { (juce::Component*) &on, (juce::Component*) &delay, (juce::Component*) &minus, (juce::Component*) &plus,
                                     (juce::Component*) &flip, (juce::Component*) &rotation, (juce::Component*) &measured, (juce::Component*) &byFreq,
+                                    (juce::Component*) &delayIn, (juce::Component*) &polarityIn, (juce::Component*) &rotationIn,
                                     (juce::Component*) &level, (juce::Component*) &steady,
                                     (juce::Component*) &solo, (juce::Component*) &lock })
             c->setVisible (! main);
@@ -113,6 +121,12 @@ public:
         minus.setEnabled (delayed);
         plus.setEnabled (delayed);
         flip.setToggleState (a.polarity < 0, juce::dontSendNotification);
+        flip.setEnabled (m.enabled && m.polarityOn);
+        delayIn.setToggleState (m.delayOn, juce::dontSendNotification);
+        polarityIn.setToggleState (m.polarityOn, juce::dontSendNotification);
+        rotationIn.setToggleState (m.rotationOn, juce::dontSendNotification);
+        rotation.setEnabled (m.enabled && m.rotationOn);
+        for (auto* b : { &delayIn, &polarityIn, &rotationIn, &byFreq }) b->setEnabled (m.enabled);
         if (! rotation.isMouseButtonDown (true) && ! rotation.hasKeyboardFocus (true))
             rotation.setValue (m.phaseRotationDeg, juce::dontSendNotification);
         // The rotation the analysis found, and what it would add to the sum.
@@ -160,18 +174,21 @@ public:
         using C = StripView::Columns;
         name.setBounds (C::name, y, C::on - C::name - 6, h);
         on.setBounds (C::on, y, 38, h);
-        gain.setBounds (C::gain, y, C::delay - C::gain - 4, h);
+        gain.setBounds (C::gain, y, C::delayIn - C::gain - 4, h);
+        delayIn.setBounds (C::delayIn, y, 26, h);
+        polarityIn.setBounds (C::polarityIn, y, 26, h);
+        rotationIn.setBounds (C::rotationIn, y, 26, h);
         delay.setBounds (C::delay, y, C::minus - C::delay - 4, h);
         minus.setBounds (C::minus, y, 22, h);
         plus.setBounds (C::plus, y, 22, h);
         flip.setBounds (C::flip, y, 30, h);
         rotation.setBounds (C::rotation, y, C::measured - C::rotation - 6, h);
-        measured.setBounds (C::measured, y, 50, h);
-        byFreq.setBounds (C::byFreq, y, 50, h);
+        measured.setBounds (C::measured, y, 46, h);
+        byFreq.setBounds (C::byFreq, y, 46, h);
         level.setBounds (C::level, y, C::steady - C::level - 8, h);
         steady.setBounds (C::steady, y, C::solo - C::steady - 4, h);
-        solo.setBounds (C::solo, y, 46, h);
-        lock.setBounds (C::lock, y, 46, h);
+        solo.setBounds (C::solo, y, 42, h);
+        lock.setBounds (C::lock, y, 42, h);
     }
 
     void mouseDown (const juce::MouseEvent&) override { if (onSelect) onSelect (slot); }
@@ -194,7 +211,7 @@ private:
     juce::Colour colour;
     juce::Label name, gain, steady;
     juce::Slider delay, rotation, level;
-    juce::TextButton measured, byFreq { "Freq" };
+    juce::TextButton measured, byFreq { "Freq" }, delayIn { "in" }, polarityIn { "in" }, rotationIn { "in" };
     juce::TextButton on { "On" }, minus { "-" }, plus { "+" }, flip { juce::String::fromUTF8 ("\xc3\x98") }, solo { "Solo" }, lock { "Lock" };
 };
 
@@ -272,18 +289,18 @@ void StripView::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
     const auto title = [&] (int x, int w, const char* text) { g.drawText (text, x0 + x, y, w, 22, juce::Justification::centredLeft, false); };
     title (Columns::name, 150, "Microphone");
-    title (Columns::on, 40, "In");
-    title (Columns::gain, 70, "To gain");
-    title (Columns::delay, 160, "Delay  (-/+ 1 sample)");
-    title (Columns::flip, 36, "Pol.");
-    title (Columns::rotation, 90, "Phase turn");
-    title (Columns::measured, 60, "Measured");
-    title (Columns::byFreq, 60, "By freq.");
+    title (Columns::on, 40, "Mic");
+    title (Columns::gain, 64, "To gain");
+    title (Columns::delayIn, 180, "Delay  (-/+ 1 sample)");
+    title (Columns::polarityIn, 64, "Polarity");
+    title (Columns::rotationIn, 110, "Phase turn");
+    title (Columns::measured, 50, "Meas.");
+    title (Columns::byFreq, 50, "By frq");
     title (Columns::level, 90, "Level in mix");
     title (Columns::steady, 80, "Delay holds");
     title (Columns::solo, 100, "Hear with main");
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("To gain: fuller sum once lined up.   Measured: phase turn found by the analysis, click to use it.",
+    g.drawText ("Each \"in\" switch bypasses one function and keeps its value.   Meas.: phase turn found by the analysis, click to use it.",
                 getLocalBounds().reduced (8, 6).removeFromTop (26).withTrimmedLeft (440), juce::Justification::centredLeft, true);
 }

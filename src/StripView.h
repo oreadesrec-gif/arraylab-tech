@@ -20,8 +20,8 @@ public:
     // Column positions, shared by the header and every row.
     struct Columns
     {
-        static constexpr int name = 8, on = 160, gain = 204, delay = 276, minus = 386, plus = 410, flip = 440,
-                             rotation = 478, measured = 566, byFreq = 622, level = 678, steady = 772, solo = 852, lock = 902, end = 952;
+        static constexpr int name = 8, on = 142, gain = 184, delayIn = 250, delay = 280, minus = 382, plus = 406, polarityIn = 436, flip = 466,
+                             rotationIn = 504, rotation = 534, measured = 614, byFreq = 664, level = 716, steady = 802, solo = 876, lock = 922, end = 968;
     };
 
 private:

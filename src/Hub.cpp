@@ -15,6 +15,7 @@ void copyAlignment (const MicState& from, MicState& to)
     to.delayOn = from.delayOn; to.polarityOn = from.polarityOn; to.phaseOn = from.phaseOn;
     to.offsetMs = from.offsetMs; to.phaseAmount = from.phaseAmount;
     to.phaseLowHz = from.phaseLowHz; to.phaseHighHz = from.phaseHighHz; to.phaseRotationDeg = from.phaseRotationDeg;
+    to.rotationOn = from.rotationOn;
     for (int r = 0; r < kNumRefs; ++r) { to.peakLocked[r] = from.peakLocked[r]; to.peakLag[r] = from.peakLag[r]; }
     to.panOn = from.panOn; to.panFollowsPlan = from.panFollowsPlan; to.pan = from.pan;
     to.timeDifference = from.timeDifference; to.pairPanOn = from.pairPanOn; to.pairWidth = from.pairWidth;
@@ -27,6 +28,7 @@ void writeAlignment (juce::ValueTree& t, const MicState& m)
     t.setProperty ("delayOn", m.delayOn, nullptr);    t.setProperty ("polarityOn", m.polarityOn, nullptr);
     t.setProperty ("phaseOn", m.phaseOn, nullptr);    t.setProperty ("offsetMs", m.offsetMs, nullptr);
     t.setProperty ("phaseAmount", m.phaseAmount, nullptr); t.setProperty ("phaseRotation", m.phaseRotationDeg, nullptr);
+    t.setProperty ("rotationOn", m.rotationOn, nullptr);
     t.setProperty ("phaseLow", m.phaseLowHz, nullptr); t.setProperty ("phaseHigh", m.phaseHighHz, nullptr);
     for (int r = 0; r < kNumRefs; ++r)
     {
@@ -45,6 +47,7 @@ void readAlignment (const juce::ValueTree& t, MicState& m)
     m.delayOn = t.getProperty ("delayOn", m.delayOn);  m.polarityOn = t.getProperty ("polarityOn", m.polarityOn);
     m.phaseOn = t.getProperty ("phaseOn", m.phaseOn);  m.offsetMs = t.getProperty ("offsetMs", m.offsetMs);
     m.phaseAmount = t.getProperty ("phaseAmount", m.phaseAmount); m.phaseRotationDeg = t.getProperty ("phaseRotation", m.phaseRotationDeg);
+    m.rotationOn = t.getProperty ("rotationOn", m.rotationOn);
     m.phaseLowHz = t.getProperty ("phaseLow", m.phaseLowHz); m.phaseHighHz = t.getProperty ("phaseHigh", m.phaseHighHz);
     for (int r = 0; r < kNumRefs; ++r)
     {
@@ -314,6 +317,7 @@ void Hub::shareWithPartner (int slot)
     b.offsetMs = a.offsetMs;
     b.phaseAmount = a.phaseAmount; b.phaseLowHz = a.phaseLowHz; b.phaseHighHz = a.phaseHighHz;
     b.phaseRotationDeg = a.phaseRotationDeg;
+    b.rotationOn = a.rotationOn;
     b.measureLocked = a.measureLocked;
 }
 
@@ -605,7 +609,7 @@ void Hub::recomputeOne (int slot)
 
         if (m.polarityOn && known && ref >= 0 && e[ref].polarity < 0)
             a.polarity = -1;
-        if (m.flip)
+        if (m.polarityOn && m.flip) // the polarity switch bypasses the whole function, the flip by hand included
             a.polarity = -a.polarity;
 
         a.suggestedPan = naturalPan (geo, p);
@@ -670,7 +674,7 @@ void Hub::recomputeOne (int slot)
         // own latency comes out of the alignment delay (plus the session latency in full-resolution
         // mode), so alignment is unchanged.
         const bool byFrequency = m.phaseOn && m.delayOn && haveCurve;
-        const bool byHand = std::abs (m.phaseRotationDeg) > 0.01;
+        const bool byHand = m.rotationOn && std::abs (m.phaseRotationDeg) > 0.01;
         if (byFrequency || byHand)
         {
             const int room = latency + (int) std::floor (shift + juce::jmin (dL, dR));
@@ -1681,6 +1685,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
     mic.setProperty ("pairSpacing", m.pairSpacingCm, nullptr); mic.setProperty ("pairAngle", m.pairAngleDeg, nullptr);
     mic.setProperty ("colour", m.colour, nullptr);
     mic.setProperty ("enabled", m.enabled, nullptr); mic.setProperty ("flip", m.flip, nullptr);
+    mic.setProperty ("rotationOn", m.rotationOn, nullptr);
     mic.setProperty ("mixLevel", m.mixLevelDb, nullptr);
     mic.setProperty ("uid", m.uid, nullptr);       mic.setProperty ("partner", m.partner, nullptr);
     t.addChild (mic, -1, nullptr);
@@ -1788,6 +1793,7 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         m.pairSpacingCm = mic.getProperty ("pairSpacing", 17.0); m.pairAngleDeg = mic.getProperty ("pairAngle", 110.0);
         m.colour = juce::jlimit (-1, 9, (int) mic.getProperty ("colour", -1));
         m.enabled = mic.getProperty ("enabled", true); m.flip = mic.getProperty ("flip", false);
+        m.rotationOn = mic.getProperty ("rotationOn", true);
         m.mixLevelDb = mic.getProperty ("mixLevel", 0.0);
 
         // Identity and link. A duplicated track arrives with a uid already in use: it keeps its

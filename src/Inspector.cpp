@@ -86,6 +86,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     phaseHigh = &slider ("Phase: up to", 200.0, 20000.0, 1.0, " Hz", mic, notMain);
     phaseLow->setSkewFactorFromMidPoint (200.0);
     phaseHigh->setSkewFactorFromMidPoint (2000.0);
+    rotationOn = &toggle (mic, notMain);
     phaseRotation = &slider ("Phase: turn by hand", -180.0, 180.0, 1.0, deg, mic, notMain);
     rotationButton.onClick = [this] { phaseRotation->setValue (suggestedRotation, juce::sendNotificationSync); };
     add ("", rotationButton, 24, notMain);
@@ -352,10 +353,12 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
     tick (delayOn, m.delayOn, "Delay:  " + (m.delayOn ? (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms"
                                                         + (a.ref >= 0 ? juce::String (" on ") + refName[a.ref] : juce::String())
                                                       : juce::String ("bypassed")));
-    tick (polarityOn, m.polarityOn, "Polarity:  " + juce::String (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "already right"));
+    tick (polarityOn, m.polarityOn, "Polarity:  " + juce::String (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded"));
     tick (phaseOn, m.phaseOn, "Phase by frequency:  " + juce::String (! m.phaseOn ? "bypassed" : a.phaseTaps > 0 ? "on" : "waiting for a sure analysis"));
     set (phaseAmount, m.phaseAmount * 100.0); set (phaseLow, m.phaseLowHz); set (phaseHigh, m.phaseHighHz);
     set (phaseRotation, m.phaseRotationDeg);
+    tick (rotationOn, m.rotationOn, "Phase turn:  " + (m.rotationOn ? juce::String (juce::roundToInt (m.phaseRotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0") : juce::String ("bypassed")));
+    phaseRotation->setEnabled (m.rotationOn);
     suggestedRotation = a.suggestedRotationDeg;
     rotationButton.setEnabled (a.hasSuggestedRotation);
     rotationButton.setButtonText (a.hasSuggestedRotation ? "Set it to the measured " + juce::String (juce::roundToInt (a.suggestedRotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0")
@@ -423,6 +426,7 @@ void Inspector::commitMic()
         m.phaseLowHz = phaseLow->getValue();
         m.phaseHighHz = juce::jmax (phaseHigh->getValue(), m.phaseLowHz * 1.5);
         m.phaseRotationDeg = phaseRotation->getValue();
+        m.rotationOn = rotationOn->getToggleState();
         m.measureLocked = measureLock->getToggleState();
         if (selectedIsPair) m.pairPanOn = panOn->getToggleState(); else m.panOn = panOn->getToggleState();
         m.pairWidth = pairWidth->getValue() * 0.01;
