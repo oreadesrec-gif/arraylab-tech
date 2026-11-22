@@ -250,8 +250,8 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
         case colC:        return main ? "ref" : delay (1);
         case colR:        return main ? "ref" : delay (2);
         case colConf:     return main ? "-" : m.applied.linedUp ? "yes" : "no";
-        case colGain:     return main || ! m.results.best.valid ? "-" : juce::String (m.results.best.gainDb - m.results.best.asRecordedDb >= 0.0 ? "+" : "")
-                                                                        + juce::String (m.results.best.gainDb - m.results.best.asRecordedDb, 1) + " dB";
+        case colGain:     return main || ! m.results.best.valid ? "-" : juce::String (m.results.best.improvementDb() >= 0.0 ? "+" : "")
+                                                                        + juce::String (m.results.best.improvementDb(), 1) + " dB";
         case colApplied:  return main ? "-" : std::abs (m.applied.delayLms - m.applied.delayRms) > 0.005
                                                  ? "L " + juce::String (m.applied.delayLms, 2) + " / R " + juce::String (m.applied.delayRms, 2)
                                                  : juce::String (m.applied.delayLms, 3);
@@ -268,7 +268,7 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 0.8.2 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 0.9 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
@@ -287,7 +287,9 @@ juce::String ArrayLabEditor::buildReport() const
         }
         if (const auto& b = m.results.best; ! main (m) && b.valid)
             s << "\tbest " << juce::String (1000.0 * b.lag / m.sampleRate, 3) << "ms pol " << b.polarity << " sum asRecorded " << juce::String (b.asRecordedDb, 2)
-              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB rot " << juce::String (b.rotationDeg, 0) << "deg " << juce::String (b.withRotationDb, 2) << " limit " << juce::String (b.limitDb, 2);
+              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB rot " << juce::String (b.rotationDeg, 0) << "deg " << juce::String (b.withRotationDb, 2) << " limit " << juce::String (b.limitDb, 2)
+              << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
+              << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);
         for (int r = 0; r < kNumRefs; ++r)
             if (const auto& v = m.results.vs[r]; v.valid && ! main (m))
             {

@@ -109,9 +109,10 @@ void DetailView::paint (juce::Graphics& g)
     const auto used = effectiveResult (mic.results, mic.state, ref, mic.isStereoPair());
     const auto ms = [&] (double samples) { return 1000.0 * samples / sr; };
     const auto& best = mic.results.best;
-    const bool byGain = mic.state.alignTo == AlignTo::best && ! used.locked && best.valid;
+    const bool byFirst = mic.state.alignTo == AlignTo::first && ! used.locked && best.valid && best.firstValid;
+    const bool byGain = (mic.state.alignTo == AlignTo::best || byFirst) && ! used.locked && best.valid;
     const bool applied = mic.state.delayOn && (mic.applied.delayLms > 0.0 || mic.applied.delayRms > 0.0 || mic.applied.polarity < 0);
-    const double lagInUse = byGain ? best.lag : used.delaySamples;
+    const double lagInUse = byFirst ? best.firstLag : byGain ? best.lag : used.delaySamples;
     const auto db = [] (double v) { if (std::abs (v) < 0.05) v = 0.0; return juce::String (v >= 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
 
     // Headline.
@@ -145,6 +146,7 @@ void DetailView::paint (juce::Graphics& g)
         {
             viewLo = viewHi = lagInUse;
             for (int p = 0; p < res.numPeaks; ++p) { viewLo = juce::jmin (viewLo, res.peaks[p].lag); viewHi = juce::jmax (viewHi, res.peaks[p].lag); }
+            if (best.valid && best.firstValid) { viewLo = juce::jmin (viewLo, best.firstLag); viewHi = juce::jmax (viewHi, best.firstLag); }
             const double pad = juce::jmax (0.003 * sr, 0.25 * (viewHi - viewLo));
             viewLo -= pad; viewHi += pad;
         }
@@ -198,6 +200,18 @@ void DetailView::paint (juce::Graphics& g)
         {
             g.setColour (ui::accent.withAlpha (0.6f));
             g.drawVerticalLine ((int) xOf (lagInUse), plot.getY(), plot.getBottom());
+        }
+
+        // The earliest arrival at the main array, when the delay in use is a later, stronger one.
+        if (best.valid && best.firstValid && std::abs (best.firstLag - best.lag) > 4.0 && best.firstLag >= viewLo && best.firstLag <= viewHi)
+        {
+            const float x = xOf (best.firstLag);
+            g.setColour (ui::warn);
+            juce::Path mark;
+            mark.addTriangle (x - 6.0f, plot.getY() + 2.0f, x + 6.0f, plot.getY() + 2.0f, x, plot.getY() + 12.0f);
+            g.fillPath (mark);
+            g.setFont (juce::FontOptions (11.5f));
+            g.drawText ("first arrival  " + juce::String (ms (best.firstLag), 2) + " ms", juce::Rectangle<float> (x + 9.0f, plot.getY() + 1.0f, 170.0f, 14.0f), juce::Justification::left, false);
         }
 
         for (int p = 0; p < res.numPeaks; ++p)

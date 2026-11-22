@@ -43,7 +43,7 @@ void writeAlignment (juce::ValueTree& t, const MicState& m)
 void readAlignment (const juce::ValueTree& t, MicState& m)
 {
     m.enabled = t.getProperty ("enabled", m.enabled);  m.flip = t.getProperty ("flip", m.flip);
-    m.alignTo = (AlignTo) juce::jlimit (0, 6, (int) t.getProperty ("alignTo", (int) m.alignTo));
+    m.alignTo = (AlignTo) juce::jlimit (0, 7, (int) t.getProperty ("alignTo", (int) m.alignTo));
     m.delayOn = t.getProperty ("delayOn", m.delayOn);  m.polarityOn = t.getProperty ("polarityOn", m.polarityOn);
     m.phaseOn = t.getProperty ("phaseOn", m.phaseOn);  m.offsetMs = t.getProperty ("offsetMs", m.offsetMs);
     m.phaseAmount = t.getProperty ("phaseAmount", m.phaseAmount); m.phaseRotationDeg = t.getProperty ("phaseRotation", m.phaseRotationDeg);
@@ -545,19 +545,21 @@ void Hub::recomputeOne (int slot)
             best.asRecordedDb = juce::jmax (best.asRecordedDb, pb.asRecordedDb);
         }
 
-        if (m.alignTo == AlignTo::best && ! picked && best.valid)
+        if ((m.alignTo == AlignTo::best || m.alignTo == AlignTo::first) && ! picked && best.valid)
         {
+            // On request, the first arrival at the main array rather than the strongest.
+            const double chosen = m.alignTo == AlignTo::first && res.best.firstValid && partner < 0 ? res.best.firstLag : best.lag;
             // For the phase curve, lean on the main microphone whose own measurement sits closest.
             ref = -1;
             for (int r = 0; r < 3; ++r)
-                if (res.vs[r].valid && (ref < 0 || std::abs (res.vs[r].delaySamples - best.lag) < std::abs (res.vs[ref].delaySamples - best.lag)))
+                if (res.vs[r].valid && (ref < 0 || std::abs (res.vs[r].delaySamples - chosen) < std::abs (res.vs[ref].delaySamples - chosen)))
                     ref = r;
             if (ref >= 0)
             {
-                own[ref].shift = res.best.lag - res.vs[ref].delaySamples;
+                own[ref].shift = chosen - res.vs[ref].delaySamples;
                 e[ref].polarity = best.polarity;
             }
-            base = -best.lag;
+            base = -chosen;
             // Worth it, and does one delay hold for the whole passage?
             const double driftMs = sr > 0.0 ? 1000.0 * res.stabilitySpread / sr : 0.0;
             const bool holds = res.stabilityWindows < 3 || driftMs <= Benefit::steadyMs;
@@ -663,7 +665,7 @@ void Hub::recomputeOne (int slot)
                 a.hasSuggestedRotation = true;
                 a.suggestedRotationDeg = std::round (-std::arg (sum) * 180.0 / kPi);
             }
-            if (m.alignTo == AlignTo::best && ! picked && best.valid && partner < 0) // judged on the sum itself
+            if ((m.alignTo == AlignTo::best || m.alignTo == AlignTo::first) && ! picked && best.valid && partner < 0) // judged on the sum itself
             {
                 a.hasSuggestedRotation = true;
                 a.suggestedRotationDeg = res.best.rotationDeg;
@@ -813,6 +815,7 @@ void Hub::stopAnalysis()
     for (auto& t : targets)                   // then read every microphone one last time
         if (slots[(size_t) t.slot].active.load())
             readout (t, lastRate);
+    jointSolve (lastRate);
 
     const juce::ScopedLock l (stateLock);
     for (int i = 0; i < maxSlots; ++i)
@@ -890,7 +893,12 @@ bool Hub::prepareFrame (double sr)
     refSpectra.clear();
     frame.assign ((size_t) frameSize, 0.0f);
     for (auto& s : slots)
+    {
         s.resetEstimators (frameSize);
+        s.spectrum[0].reset();
+        s.spectrum[1].reset();
+    }
+    links.clear();
     framePos = -1;
     checkPos = -1;
     return true;
@@ -904,6 +912,7 @@ void Hub::analyse()
     {
         for (auto& s : slots)
             s.resetEstimators (frameSize);
+        links.clear();
         framePos = -1;
     }
 
@@ -922,7 +931,7 @@ void Hub::analyse()
             if (clock < 0 && s.playing.load() && s.sampleRate.load() > 0.0) clock = i;
             if (! isMain (s.state.role) && ! s.state.measureLocked)
                 targets.push_back ({ i, refsForGroup (s.state.group), s.numIn.load() == 2 && ! s.state.monoSource, s.state.role,
-                                     juce::Decibels::decibelsToGain (s.state.mixLevelDb) });
+                                     juce::Decibels::decibelsToGain (s.state.mixLevelDb), s.state.group });
         }
     }
     if (clock < 0)
@@ -932,6 +941,7 @@ void Hub::analyse()
     const double sr = ck.sampleRate.load();
     prepareFrame (sr);
     lastRate = sr;
+    buildLinks();
 
     // Spectrum of a reference at the current frame, computed once and shared by every target.
     std::function<const FrameSpectrum* (const RefSet&, int)> refSpectrum = [&] (const RefSet& refs, int r) -> const FrameSpectrum*
@@ -994,6 +1004,10 @@ void Hub::analyse()
         {
             auto& s = slots[(size_t) t.slot];
             const auto has = [&] (int r) { return r == 3 ? t.refs.slot[3] == -2 : t.refs.slot[r] >= 0 && t.refs.slot[r] != t.slot; };
+            s.heard[0] = s.heard[1] = false;
+            // A microphone compared with its neighbours keeps its own spectra for the frame.
+            auto* spectrum0 = s.spectrum[0] != nullptr ? s.spectrum[0].get() : tgtSpectrum.get();
+            auto* spectrum1 = s.spectrum[1] != nullptr ? s.spectrum[1].get() : tgtSpectrum.get();
 
             bool haveTarget = false;
             for (int r = 0; r < kNumRefs; ++r)
@@ -1006,10 +1020,10 @@ void Hub::analyse()
                 if (! haveTarget)
                 {
                     if (! readFrame (s, 0, framePos, frameSize, frame.data())) break;
-                    tgtSpectrum->compute (*fft, frame.data());
-                    haveTarget = true;
+                    spectrum0->compute (*fft, frame.data());
+                    haveTarget = s.heard[0] = true;
                 }
-                changed |= s.estimator[r].accumulate (*ref, *tgtSpectrum);
+                changed |= s.estimator[r].accumulate (*ref, *spectrum0);
             }
 
             // The same measurement restarted every few seconds, against the first main microphone:
@@ -1021,7 +1035,7 @@ void Hub::analyse()
                     if (auto* ref = refSpectrum (t.refs, r))
                     {
                         if (s.shortTermRef != t.refs.key (r)) { s.shortTerm.reset (frameSize); s.history.clear(); s.shortTermRef = t.refs.key (r); }
-                        s.shortTerm.accumulate (*ref, *tgtSpectrum);
+                        s.shortTerm.accumulate (*ref, *spectrum0);
                         if (s.shortTerm.frames() >= 12)
                         {
                             const auto d = s.shortTerm.estimate (*fft, sr, scratch, rangeFor (t.role, sr));
@@ -1035,12 +1049,23 @@ void Hub::analyse()
             // Second channel of a stereo spot, against the same references.
             if (t.pair && haveTarget && readFrame (s, 1, framePos, frameSize, frame.data()))
             {
-                tgtSpectrum->compute (*fft, frame.data());
+                spectrum1->compute (*fft, frame.data());
+                s.heard[1] = true;
                 for (int r = 0; r < kNumRefs; ++r)
                     if (has (r))
                         if (auto* ref = refSpectrum (t.refs, r))
-                            s.estimatorRight[r].accumulate (*ref, *tgtSpectrum);
+                            s.estimatorRight[r].accumulate (*ref, *spectrum1);
             }
+        }
+
+        // The microphones of a group against each other, everything they share and not only
+        // what each hears best: this is what tells whether their delays agree.
+        for (auto& link : links)
+        {
+            auto& a = slots[(size_t) link->a];
+            auto& b = slots[(size_t) link->b];
+            if (a.heard[link->channel] && b.heard[link->channel] && a.spectrum[link->channel] != nullptr && b.spectrum[link->channel] != nullptr)
+                link->est.accumulate (*b.spectrum[link->channel], *a.spectrum[link->channel], false);
         }
         framePos += frameSize / 2;
         if (juce::Time::getMillisecondCounterHiRes() - began > 150.0)
@@ -1060,6 +1085,7 @@ void Hub::analyse()
         if (juce::Time::getMillisecondCounterHiRes() - readBegan > 80.0)
             break;
     }
+    jointSolve (sr);
     for (auto& t : targets)
         for (auto& e : slots[(size_t) t.slot].estimator)
             mostFrames = juce::jmax (mostFrames, e.frames());
@@ -1174,11 +1200,11 @@ void Hub::readout (const Target& t, double sr)
         spread = 1.4826 * sorted[sorted.size() / 2];
     }
 
+    s.individual = best; // the group has its say in jointSolve
+
     const juce::ScopedLock l (stateLock);
     s.results.stabilityWindows = windows;
     s.results.stabilitySpread = spread;
-    if (best.valid)
-        s.results.best = best;
     for (int r = 0; r < kNumRefs; ++r)
         if (fresh[r])
         {
@@ -1189,11 +1215,9 @@ void Hub::readout (const Target& t, double sr)
         }
 }
 
-/** Tries every candidate delay on the yardstick that matters: how much fuller the sum of this
-    microphone and the main array gets. A mono microphone is judged against each main microphone
-    it will be mixed with; a stereo spot, capsule by capsule, left against main L and right against
-    main R, both moved by the same amount. */
-void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* right, Benefit& best)
+/** The estimators a microphone is judged with. A mono microphone, against each main microphone it
+    will be mixed with; a stereo spot, capsule by capsule: left against main L, right against main R. */
+std::vector<const DelayEstimator*> Hub::judgesFor (const Target& t) const
 {
     auto& s = slots[(size_t) t.slot];
     std::vector<const DelayEstimator*> judges;
@@ -1208,60 +1232,230 @@ void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* 
     if (judges.empty())
         for (int r = 0; r < 3; ++r)
             use (s.estimator[r]);
+    return judges;
+}
+
+namespace
+{
+double scoreWith (const std::vector<const DelayEstimator*>& judges, double sr, double level, double lag, int polarity,
+                  double rotation = 0.0, bool limit = false)
+{
+    if (judges.empty()) return 0.0;
+    double total = 0.0;
+    for (auto* j : judges) total += j->sumGain (sr, lag, polarity, rotation, limit, 63.0, 4000.0, level);
+    return total / (double) judges.size();
+}
+
+/** A microphone on its own: the candidate with the most gain. A real polarity fault shows as a
+    large difference; a small one is two neighbouring ripples of the same correlation, and
+    flipping on that would do more harm than good. */
+void chooseAlone (const std::vector<Candidate>& candidates, Benefit& best)
+{
+    Candidate normal { 0.0, 1, best.asRecordedDb }, inverted { 0.0, -1, -1000.0 };
+    for (auto& c : candidates)
+    {
+        auto& into = c.polarity < 0 ? inverted : normal;
+        if (c.gainDb > into.gainDb) into = c;
+    }
+    const auto& chosen = inverted.gainDb >= normal.gainDb + Benefit::polarityMarginDb ? inverted : normal;
+    best.lag = chosen.lag;
+    best.polarity = chosen.polarity;
+    best.gainDb = chosen.gainDb;
+}
+}
+
+/** Tries every candidate delay on the yardstick that matters: how much fuller the sum of this
+    microphone and the main array gets. */
+void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* right, Benefit& best)
+{
+    auto& s = slots[(size_t) t.slot];
+    s.candidates.clear();
+    const auto judges = judgesFor (t);
     if (judges.empty())
         return;
 
-    const auto score = [&] (double lag, int polarity, double rotation = 0.0, bool limit = false)
+    const auto add = [&] (double lag, int polarity)
     {
-        double total = 0.0;
-        for (auto* j : judges) total += j->sumGain (sr, lag, polarity, rotation, limit, 63.0, 4000.0, t.level);
-        return total / (double) judges.size();
+        const double gain = scoreWith (judges, sr, t.level, lag, polarity);
+        for (auto& c : s.candidates)
+            if (c.polarity == polarity && std::abs (c.lag - lag) < 2.0)
+            {
+                if (gain > c.gainDb) { c.lag = lag; c.gainDb = gain; }
+                return gain;
+            }
+        s.candidates.push_back ({ lag, polarity, gain });
+        return gain;
     };
 
-    best.valid = true;
-    best.asRecordedDb = best.gainDb = score (0.0, 1);
-    Benefit inverted = best; // the best candidate that turns the polarity over
-    inverted.gainDb = -1000.0;
+    // The peaks of the plain correlations...
     for (auto* results : { left, right })
         for (int r = 0; r < kNumRefs; ++r)
             for (int p = 0; p < juce::jmin (4, results[r].numPeaks); ++p)
             {
                 auto& peak = results[r].peaks[p];
-                const int polarity = peak.value < 0.0f ? -1 : 1;
-                const double gain = score (peak.lag, polarity);
-                peak.gainDb = (float) gain;
-                auto& into = polarity < 0 ? inverted : best;
-                if (gain > into.gainDb) { into.gainDb = gain; into.lag = peak.lag; into.polarity = polarity; }
+                peak.gainDb = (float) add (peak.lag, peak.value < 0.0f ? -1 : 1);
             }
 
-    // Candidates read off the correlation that follows the same yardstick: the delays most likely
-    // to make the sum fullest, whether or not the plain correlation shows a clear peak there.
+    // ...and those of the correlation that follows the same yardstick: the delays most likely to
+    // make the sum fullest, whether or not the plain correlation shows a clear peak there.
     const auto range = rangeFor (t.role, sr);
     for (auto* j : judges)
     {
         Peak found[kMaxPeaks];
         const int count = j->gainCandidates (*fft, sr, scratch, range, found, kMaxPeaks, 63.0, 4000.0, t.level);
         for (int p = 0; p < count; ++p)
-        {
-            const int polarity = found[p].value < 0.0f ? -1 : 1;
-            const double gain = score (found[p].lag, polarity);
-            auto& into = polarity < 0 ? inverted : best;
-            if (gain > into.gainDb) { into.gainDb = gain; into.lag = found[p].lag; into.polarity = polarity; }
-        }
+            add (found[p].lag, found[p].value < 0.0f ? -1 : 1);
     }
+    std::sort (s.candidates.begin(), s.candidates.end(), [] (const Candidate& a, const Candidate& b) { return a.gainDb > b.gainDb; });
+    if (s.candidates.size() > 10) s.candidates.resize (10);
 
-    // A real polarity fault shows as a large difference. A small one is two neighbouring ripples of
-    // the same correlation, and flipping on that would do more harm than good.
-    if (inverted.gainDb >= best.gainDb + Benefit::polarityMarginDb)
-        best = inverted;
+    best.valid = true;
+    best.asRecordedDb = scoreWith (judges, sr, t.level, 0.0, 1);
+    chooseAlone (s.candidates, best);
+    finishBenefit (t, sr, best);
+}
 
-    // The one rotation that would add most, and the ceiling a perfect phase correction would reach.
+/** For the delay retained: the one rotation that would add most, the ceiling a perfect phase
+    correction would reach, and the first arrival if a later one was preferred. */
+void Hub::finishBenefit (const Target& t, double sr, Benefit& best) const
+{
+    const auto judges = judgesFor (t);
+    if (judges.empty())
+        return;
     std::complex<double> direction {};
     for (auto* j : judges) direction += j->sumVector (sr, best.lag, best.polarity, 63.0, 4000.0, t.level);
     const double rotation = std::abs (direction) > 0.0 ? -std::arg (direction) : 0.0;
     best.rotationDeg = std::round (rotation * 180.0 / kPi);
-    best.withRotationDb = score (best.lag, best.polarity, best.rotationDeg * kPi / 180.0);
-    best.limitDb = score (best.lag, best.polarity, 0.0, true);
+    best.withRotationDb = scoreWith (judges, sr, t.level, best.lag, best.polarity, best.rotationDeg * kPi / 180.0);
+    best.limitDb = scoreWith (judges, sr, t.level, best.lag, best.polarity, 0.0, true);
+
+    // The sound that reaches the main array first has the largest lag. It counts if it is not
+    // a mere ripple: the same polarity, and at least 40 % of what the retained delay gains.
+    best.firstValid = false;
+    best.firstLag = best.lag;
+    best.firstGainDb = best.gainDb;
+    if (best.gainDb > 0.1)
+        for (auto& c : slots[(size_t) t.slot].candidates)
+            if (c.polarity == best.polarity && c.gainDb >= 0.4 * best.gainDb && c.lag > best.firstLag + 4.0)
+            {
+                best.firstValid = true;
+                best.firstLag = c.lag;
+                best.firstGainDb = c.gainDb;
+            }
+    if (! best.firstValid) { best.firstValid = true; best.firstLag = best.lag; best.firstGainDb = best.gainDb; }
+}
+
+/** Which microphones are measured against each other: those of a same group, two to twelve of them. */
+void Hub::buildLinks()
+{
+    std::vector<std::unique_ptr<PairLink>> wanted;
+    for (size_t i = 0; i < targets.size(); ++i)
+    {
+        int inGroup = 0;
+        for (auto& o : targets) inGroup += o.group == targets[i].group ? 1 : 0;
+        if (inGroup < 2 || inGroup > 12) continue;
+        for (size_t j = i + 1; j < targets.size(); ++j)
+        {
+            if (targets[j].group != targets[i].group) continue;
+            for (int ch = 0; ch < (targets[i].pair && targets[j].pair ? 2 : 1); ++ch)
+            {
+                std::unique_ptr<PairLink> link;
+                for (auto& old : links)
+                    if (old != nullptr && old->a == targets[i].slot && old->b == targets[j].slot && old->channel == ch)
+                        link = std::move (old);
+                if (link == nullptr)
+                {
+                    link = std::make_unique<PairLink>();
+                    link->a = targets[i].slot; link->b = targets[j].slot; link->channel = ch;
+                    link->est.reset (frameSize);
+                }
+                wanted.push_back (std::move (link));
+            }
+        }
+    }
+    links = std::move (wanted);
+    for (auto& link : links)
+        for (int slot : { link->a, link->b })
+            if (auto& spectrum = slots[(size_t) slot].spectrum[link->channel]; spectrum == nullptr)
+                spectrum = std::make_unique<FrameSpectrum> (frameSize);
+}
+
+/** The delays are chosen for the group as a whole. Each microphone has its candidates; a choice
+    is judged by how full its sum is with the main array and, on average, with each of the other
+    microphones once they too are delayed. Two microphones on the same instrument, which resemble
+    each other closely, thus cannot settle on delays that contradict each other. */
+void Hub::jointSolve (double sr)
+{
+    if (fft == nullptr || sr <= 0.0)
+        return;
+
+    struct Member { const Target* target; Candidate pick; std::vector<Candidate> options; Benefit benefit; };
+    std::vector<Member> members;
+    for (auto& t : targets)
+    {
+        auto& s = slots[(size_t) t.slot];
+        if (! s.active.load() || ! s.individual.valid) continue;
+        Member m { &t, { s.individual.lag, s.individual.polarity, s.individual.gainDb }, s.candidates, s.individual };
+        m.options.push_back ({ 0.0, 1, s.individual.asRecordedDb }); // leaving it alone is always an option
+        members.push_back (std::move (m));
+    }
+
+    // Sum of two microphones of the group, a moved by -lagA and b by -lagB.
+    const auto together = [&] (const Member& a, const Member& b, double relativeLag, int relativePolarity, double& total, int& count)
+    {
+        for (auto& link : links)
+        {
+            if (link->est.frames() == 0) continue;
+            if (link->a == a.target->slot && link->b == b.target->slot)
+                { total += link->est.sumGain (sr, relativeLag, relativePolarity, 0.0, false, 63.0, 4000.0, a.target->level / b.target->level); ++count; }
+            else if (link->a == b.target->slot && link->b == a.target->slot)
+                { total += link->est.sumGain (sr, -relativeLag, relativePolarity, 0.0, false, 63.0, 4000.0, b.target->level / a.target->level); ++count; }
+        }
+    };
+    const auto withOthers = [&] (size_t i, const Candidate& c, int* counted = nullptr)
+    {
+        double total = 0.0;
+        int count = 0;
+        for (size_t j = 0; j < members.size(); ++j)
+            if (j != i && members[j].target->group == members[i].target->group)
+                together (members[i], members[j], c.lag - members[j].pick.lag, c.polarity * members[j].pick.polarity, total, count);
+        if (counted != nullptr) *counted = count;
+        return count > 0 ? total / count : 0.0;
+    };
+
+    for (int pass = 0; pass < 3; ++pass)
+        for (size_t i = 0; i < members.size(); ++i)
+        {
+            double bestTotal = -1.0e9;
+            for (auto& c : members[i].options)
+            {
+                const double total = c.gainDb + withOthers (i, c) - (c.polarity < 0 ? Benefit::polarityMarginDb : 0.0);
+                if (total > bestTotal) { bestTotal = total; members[i].pick = c; }
+            }
+        }
+
+    for (size_t i = 0; i < members.size(); ++i)
+    {
+        auto& m = members[i];
+        auto& b = m.benefit;
+        b.lag = m.pick.lag;
+        b.polarity = m.pick.polarity;
+        b.gainDb = m.pick.gainDb;
+        b.othersDb = withOthers (i, m.pick, &b.others);
+
+        // As recorded: nobody in the group moved.
+        double total = 0.0;
+        int count = 0;
+        for (size_t j = 0; j < members.size(); ++j)
+            if (j != i && members[j].target->group == m.target->group)
+                together (m, members[j], 0.0, 1, total, count);
+        b.othersAsRecordedDb = count > 0 ? total / count : 0.0;
+        finishBenefit (*m.target, sr, b);
+    }
+
+    const juce::ScopedLock l (stateLock);
+    for (auto& m : members)
+        slots[(size_t) m.target->slot].results.best = m.benefit;
 }
 
 /** Switches between the three sets of alignment settings. The set being left is stored
@@ -1302,12 +1496,16 @@ void Hub::reread()
             const juce::ScopedLock l (stateLock);
             if (isMain (s.state.role)) continue;
             t = { i, refsForGroup (s.state.group), s.numIn.load() == 2 && ! s.state.monoSource, s.state.role,
-                  juce::Decibels::decibelsToGain (s.state.mixLevelDb) };
+                  juce::Decibels::decibelsToGain (s.state.mixLevelDb), s.state.group };
         }
         s.readFrames = -1;
         readout (t, lastRate);
+        bool listed = false;
+        for (auto& known : targets) listed |= known.slot == i;
+        if (! listed) targets.push_back (t);
+        jointSolve (lastRate);
         const juce::ScopedLock l (stateLock);
-        recompute (i);
+        recomputeAll();
         ++changes;
     }
 }
@@ -1717,9 +1915,11 @@ juce::ValueTree Hub::saveInstance (int slot) const
     res.setProperty ("trim", pack (s.results.phaseTrim, kFineBands), nullptr);
     {
         const auto& b = s.results.best;
-        const float values[8] = { b.valid ? 1.0f : 0.0f, (float) b.lag, (float) b.polarity, (float) b.asRecordedDb, (float) b.gainDb,
-                                  (float) b.withRotationDb, (float) b.limitDb, (float) b.rotationDeg };
-        res.setProperty ("best", pack (values, 8), nullptr);
+        const float values[14] = { b.valid ? 1.0f : 0.0f, (float) b.lag, (float) b.polarity, (float) b.asRecordedDb, (float) b.gainDb,
+                                   (float) b.withRotationDb, (float) b.limitDb, (float) b.rotationDeg,
+                                   (float) b.others, (float) b.othersAsRecordedDb, (float) b.othersDb,
+                                   b.firstValid ? 1.0f : 0.0f, (float) b.firstLag, (float) b.firstGainDb };
+        res.setProperty ("best", pack (values, 14), nullptr);
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -1773,7 +1973,7 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         m.manualPosition = mic.getProperty ("manualPosition", false);
         // Sessions saved before the reference could be chosen lined spots up on the L/R average.
         // Sessions saved before the choice was made on the sum itself move to it.
-        m.alignTo = mic.hasProperty ("decision") ? (AlignTo) juce::jlimit (0, 6, (int) mic.getProperty ("alignTo", (int) AlignTo::best)) : AlignTo::best;
+        m.alignTo = mic.hasProperty ("decision") ? (AlignTo) juce::jlimit (0, 7, (int) mic.getProperty ("alignTo", (int) AlignTo::best)) : AlignTo::best;
         m.delayOn = mic.getProperty ("delayOn", true);   m.polarityOn = mic.getProperty ("polarityOn", true);
         m.phaseOn = mic.getProperty ("phaseOn", false);  m.offsetMs = mic.getProperty ("offsetMs", 0.0);
         m.phaseAmount = mic.getProperty ("phaseAmount", 1.0); m.phaseRotationDeg = mic.getProperty ("phaseRotation", 0.0);
@@ -1849,8 +2049,10 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         r.stabilitySpread = res.getProperty ("stabilitySpread", 0.0);
         if (res.hasProperty ("best"))
         {
-            float v[8];
-            unpack (res.getProperty ("best").toString(), v, 8);
+            float v[14];
+            unpack (res.getProperty ("best").toString(), v, 14);
+            r.best.others = (int) v[8]; r.best.othersAsRecordedDb = v[9]; r.best.othersDb = v[10];
+            r.best.firstValid = v[11] > 0.5f; r.best.firstLag = v[12]; r.best.firstGainDb = v[13];
             r.best.valid = v[0] > 0.5f; r.best.lag = v[1]; r.best.polarity = v[2] < 0.0f ? -1 : 1;
             r.best.asRecordedDb = v[3]; r.best.gainDb = v[4]; r.best.withRotationDb = v[5]; r.best.limitDb = v[6]; r.best.rotationDeg = v[7];
             for (int i = 0; i < kNumRefs; ++i)

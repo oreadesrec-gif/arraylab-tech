@@ -108,7 +108,7 @@ public:
         }
 
         const auto& best = info.results.best;
-        gain.setText (best.valid ? signedDb (best.gainDb - best.asRecordedDb) : juce::String ("-"), juce::dontSendNotification);
+        gain.setText (best.valid ? signedDb (best.improvementDb()) : juce::String ("-"), juce::dontSendNotification);
         // Green: lined up. Orange: there is something to gain but it is not applied (see the note on the right).
         gain.setColour (juce::Label::textColourId, a.linedUp && best.worthwhile() ? ui::good : best.worthwhile() ? ui::warn : ui::dim);
 

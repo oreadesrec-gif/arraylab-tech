@@ -74,13 +74,32 @@ struct Benefit
     double limitDb = 0.0;           // if every band's phase were set perfectly
     double rotationDeg = 0.0;       // that rotation
 
+    // The same yardstick against the other microphones of the group: how full this one's sum
+    // with each of them is, on average, untouched and with every microphone at its chosen delay.
+    int others = 0;
+    double othersAsRecordedDb = 0.0, othersDb = 0.0;
+
+    // The earliest arrival at the main array that still counts, when a later one is stronger.
+    bool firstValid = false;
+    double firstLag = 0.0, firstGainDb = 0.0;
+
     /** Under this, lining the microphone up is not worth touching it. */
     static constexpr double worthwhileDb = 0.3;
     /** Turning a microphone's polarity over needs clear evidence: this much better than leaving it. */
     static constexpr double polarityMarginDb = 1.0;
     /** A delay that wanders more than this through the passage (ms) is not one delay. */
     static constexpr double steadyMs = 0.5;
-    bool worthwhile() const noexcept { return valid && gainDb - asRecordedDb >= worthwhileDb; }
+    /** What lining up changes in all: with the main array, and with the other microphones. */
+    double improvementDb() const noexcept { return gainDb - asRecordedDb + (others > 0 ? othersDb - othersAsRecordedDb : 0.0); }
+    bool worthwhile() const noexcept { return valid && improvementDb() >= worthwhileDb; }
+};
+
+/** One delay a microphone could be given, and the gain of its sum with the main array there. */
+struct Candidate
+{
+    double lag = 0.0;
+    int polarity = 1;
+    double gainDb = 0.0;
 };
 
 /** What the analysis measured for one microphone, against main L, C, R and their sum. */
@@ -315,6 +334,10 @@ private:
         DelayEstimator estimator[kNumRefs], estimatorRight[kNumRefs];
         int estimatorRef[kNumRefs] { -1, -1, -1, -1 };
         int readFrames = -1;
+        std::vector<Candidate> candidates;           // delays this microphone could take, best first
+        Benefit individual;                          // its own best, before the group is considered
+        std::unique_ptr<FrameSpectrum> spectrum[2];  // its own spectra, kept while it is compared with its neighbours
+        bool heard[2] { false, false };
         DelayEstimator shortTerm; // restarted every few seconds, to see whether the delay holds
         int shortTermRef = -1;
         std::vector<float> history;
@@ -326,6 +349,8 @@ private:
             shortTerm.reset (frameSize);
             shortTermRef = -1;
             history.clear();
+            candidates.clear();
+            individual = {};
         }
     };
 
@@ -337,12 +362,19 @@ private:
         int group = 0;
         int key (int r) const { return r == 3 ? 2 * maxSlots + group : slot[r] * 2 + channel[r]; }
     };
-    struct Target { int slot; RefSet refs; bool pair; Role role; double level; };
+    struct Target { int slot; RefSet refs; bool pair; Role role; double level; int group; };
+
+    /** Two microphones of a group measured against each other, to check that their delays agree. */
+    struct PairLink { int a = -1, b = -1, channel = 0; DelayEstimator est; };
 
     void run() override;
     void analyse();
     void readout (const Target&, double sampleRate);
     void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, Benefit& best);
+    std::vector<const DelayEstimator*> judgesFor (const Target&) const;
+    void finishBenefit (const Target&, double sampleRate, Benefit&) const;
+    void buildLinks();
+    void jointSolve (double sampleRate);
     void detail();
     void reread();
     void check();
@@ -374,6 +406,7 @@ private:
     juce::int64 framePos = -1;
     double lastRate = 0.0;
     std::vector<Target> targets;
+    std::vector<std::unique_ptr<PairLink>> links;
     int readCursor = 0;
     std::unique_ptr<Fft> fft;
     std::unique_ptr<FrameSpectrum> tgtSpectrum;

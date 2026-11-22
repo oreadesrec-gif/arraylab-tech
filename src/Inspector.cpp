@@ -72,12 +72,12 @@ Inspector::Inspector (Hub& h) : hub (h)
     add ("", placeButton, 24, notMain);
 
     header ("3  WHAT WAS MEASURED", notMain);
-    measured = &help ({}, notMain, 132);
+    measured = &help ({}, notMain, 164);
     measured->setColour (juce::Label::textColourId, ui::text);
     measureLock = &toggle (mic, notMain);
 
     header ("4  WHAT IS CORRECTED", notMain);
-    alignTo = &combo ("Line up with", { "Whatever makes the sum fullest", "Nearest main mic (first arrival)", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
+    alignTo = &combo ("Line up with", { "Whatever makes the sum fullest", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
     delayOn = &toggle (mic, notMain);
     polarityOn = &toggle (mic, notMain);
     phaseOn = &toggle (mic, notMain);
@@ -340,7 +340,11 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                "  as recorded " + db (best.asRecordedDb) + ",  lined up " + db (best.gainDb) + "\n"
                "  with a " + juce::String (juce::roundToInt (best.rotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0") + " rotation " + db (best.withRotationDb)
                + ",  at the very most " + db (best.limitDb) + "\n"
-               + (best.worthwhile() ? juce::String ("Worth lining up: ") + db (best.gainDb - best.asRecordedDb) + " to gain.\n"
+               + (best.others > 0 ? "With the " + juce::String (best.others > 1 ? "other mics" : "other mic") + " of the group:  as recorded " + db (best.othersAsRecordedDb)
+                                        + ",  lined up " + db (best.othersDb) + "\n" : juce::String())
+               + (best.firstValid && std::abs (best.firstLag - best.lag) > 4.0
+                      ? "An earlier arrival at the main array: " + juce::String (std::abs (1000.0 * best.firstLag / info->sampleRate), 2) + " ms (sum " + db (best.firstGainDb) + ")\n" : juce::String())
+               + (best.worthwhile() ? juce::String ("Worth lining up: ") + db (best.improvementDb()) + " to gain in all.\n"
                                     : juce::String ("Nothing to gain by lining it up.\n"))
                + meas;
     }
@@ -348,7 +352,7 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
     tick (measureLock, m.measureLocked, m.measureLocked ? "Locked: Analyze and Reset leave this mic alone" : "Lock this measurement");
 
     // 4
-    pick (alignTo, m.alignTo == AlignTo::best ? 0 : (int) m.alignTo + 1);
+    pick (alignTo, m.alignTo == AlignTo::best ? 0 : m.alignTo == AlignTo::first ? 1 : (int) m.alignTo + 2);
     const bool split = info->numOut == 2 && std::abs (a.delayLms - a.delayRms) > 0.0005;
     tick (delayOn, m.delayOn, "Delay:  " + (m.delayOn ? (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms"
                                                         + (a.ref >= 0 ? juce::String (" on ") + refName[a.ref] : juce::String())
@@ -421,7 +425,7 @@ void Inspector::commitMic()
         m.polarityOn = polarityOn->getToggleState();
         m.phaseOn = phaseOn->getToggleState();
         m.offsetMs = offset->getValue();
-        m.alignTo = alignTo->getSelectedItemIndex() <= 0 ? AlignTo::best : (AlignTo) (alignTo->getSelectedItemIndex() - 1);
+        m.alignTo = alignTo->getSelectedItemIndex() <= 0 ? AlignTo::best : alignTo->getSelectedItemIndex() == 1 ? AlignTo::first : (AlignTo) (alignTo->getSelectedItemIndex() - 2);
         m.phaseAmount = phaseAmount->getValue() * 0.01;
         m.phaseLowHz = phaseLow->getValue();
         m.phaseHighHz = juce::jmax (phaseHigh->getValue(), m.phaseLowHz * 1.5);

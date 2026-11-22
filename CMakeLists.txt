@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArrayLab VERSION 0.8.2 LANGUAGES C CXX)
+project(ArrayLab VERSION 0.9.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,3 +66,8 @@ juce_add_console_app(link_test PRODUCT_NAME "link_test")
 target_sources(link_test PRIVATE tests/link_test.cpp)
 target_link_libraries(link_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME link_test COMMAND link_test)
+
+juce_add_console_app(joint_test PRODUCT_NAME "joint_test")
+target_sources(joint_test PRIVATE tests/joint_test.cpp)
+target_link_libraries(joint_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME joint_test COMMAND joint_test)

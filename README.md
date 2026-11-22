@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 0.8
+## Status: 0.9
 
 One instance per track, one shared window with four views.
 
@@ -27,6 +27,11 @@ One instance per track, one shared window with four views.
 - **Its own instrument**: a spot is lined up on the instrument it is there for.
   Only the moments and frequencies where the spot is louder than usual against
   the main array are analysed, so spill from the other players is left out.
+- **The group decides**: the microphones of a group are also measured against
+  each other, and delays are chosen for the group as a whole. Two microphones
+  on the same instrument cannot settle on delays that contradict each other.
+- **First arrival**: when a later arrival at the main array is stronger than the
+  direct sound, both are shown, and a microphone can be lined up on either.
 - **Late microphones**: one that hears the source after the main array is lined
   up by delaying every other track by what it needs. A polarity is only turned
   over on clear evidence, and a microphone whose delay wanders through the
@@ -86,4 +91,4 @@ JUCE 8 is fetched automatically.
 - `src/Hub.*` - the link between instances, the analysis thread and what gets applied
 - `src/PluginProcessor.*` - capture, phase filter, delays and gains
 - `src/PluginEditor.*`, `src/StageView.*`, `src/Inspector.*`, `src/DetailView.*`, `src/CheckView.*` - the window
-- `tests/` - engine test on synthetic signals, and a headless multi-instance test
+- `tests/` - engine test on synthetic signals, a headless multi-instance test, and a test of the group decision
