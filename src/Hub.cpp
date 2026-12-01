@@ -2731,8 +2731,9 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         // Sessions saved before the reference could be chosen lined spots up on the L/R average.
         // Sessions saved before the choice was made on the sum itself move to it.
         m.alignTo = mic.hasProperty ("decision") ? (AlignTo) juce::jlimit (0, 7, (int) mic.getProperty ("alignTo", (int) AlignTo::best)) : AlignTo::best;
-        // Sessions saved before there was a choice lined every measured microphone up: they keep doing so.
-        m.strategy = (Strategy) juce::jlimit (0, 3, (int) mic.getProperty ("strategy", (int) Strategy::align));
+        // Sessions saved before there was a choice open on Automatic. They sound as they did (their
+        // measurements hold no advice to leave a microphone alone) until they are analysed again.
+        m.strategy = (Strategy) juce::jlimit (0, 3, (int) mic.getProperty ("strategy", (int) Strategy::automatic));
         m.delayOn = mic.getProperty ("delayOn", true);   m.polarityOn = mic.getProperty ("polarityOn", true);
         m.phaseOn = mic.getProperty ("phaseOn", false);  m.offsetMs = mic.getProperty ("offsetMs", 0.0);
         m.phaseAmount = mic.getProperty ("phaseAmount", 1.0); m.phaseRotationDeg = mic.getProperty ("phaseRotation", 0.0);
