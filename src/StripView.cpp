@@ -176,27 +176,31 @@ public:
         byFreq.setToggleState (m.phaseOn, juce::dontSendNotification);
         byFreq.setButtonText (m.phaseOn && a.phaseTaps == 0 ? "wait" : "Freq");
 
-        // How the delay was found, and whether one delay holds for the whole passage.
+        // How the delay was found: on the note attacks (as a clap would show it), on the waveform
+        // alone, or not at all.
         const auto& r = info.results;
-        if (best.valid && ! best.measured)
+        const double driftMs = r.stabilityWindows >= 2 && rate > 0.0 ? 1000.0 * r.stabilitySpread / rate : 0.0;
+        if (! best.valid)
+            steady.setText ({}, juce::dontSendNotification);
+        else if (! best.measured)
         {
             steady.setText ("no arrival", juce::dontSendNotification);
             steady.setColour (juce::Label::textColourId, ui::warn);
         }
-        else if (best.coarse)
+        else if (best.onAttacks)
         {
-            steady.setText ("on attacks", juce::dontSendNotification);
-            steady.setColour (juce::Label::textColourId, ui::warn);
-        }
-        else if (r.stabilityWindows >= 2 && rate > 0.0)
-        {
-            const double ms = 1000.0 * r.stabilitySpread / rate;
-            steady.setText (juce::String::fromUTF8 ("\xc2\xb1 ") + juce::String (ms, 2) + " ms", juce::dontSendNotification);
-            steady.setColour (juce::Label::textColourId, ms < 0.1 ? ui::good : ms <= Benefit::steadyMs ? ui::text : ui::warn);
+            steady.setText ("attacks", juce::dontSendNotification);
+            steady.setColour (juce::Label::textColourId, ui::good);
         }
         else
-            steady.setText ({}, juce::dontSendNotification);
-        steady.setTooltip (a.note);
+        {
+            steady.setText ("waveform", juce::dontSendNotification);
+            steady.setColour (juce::Label::textColourId, best.attacksHeard || driftMs <= Benefit::steadyMs ? ui::text : ui::warn);
+        }
+        steady.setTooltip ((best.valid && best.measured ? juce::String (best.onAttacks ? "Lined up where its note attacks reach the main array. " : "Lined up where its waveform and the main array's agree best. ")
+                                                              + (r.stabilityWindows >= 2 ? juce::String::fromUTF8 ("Through the passage the waveform's own answer moves by \xc2\xb1 ") + juce::String (driftMs, 2) + " ms. " : juce::String())
+                                                        : juce::String())
+                           + a.note);
 
         solo.setToggleState (soloSlot == slot, juce::dontSendNotification);
         lock.setToggleState (m.measureLocked, juce::dontSendNotification);

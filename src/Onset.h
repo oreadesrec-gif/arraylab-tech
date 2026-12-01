@@ -45,6 +45,7 @@ struct ArrivalResult
     static constexpr int maxFound = 3;
     int frames = 0, count = 0;
     Arrival found[maxFound];          // tallest first
+    bool anchor = false;              // set by whoever weighs the evidence: the delay is to stay by this arrival
 
     /** One or two notes that happen to coincide score under 2, and between unrelated microphones
         the best of a passage stays near 3. Beyond that the same arrival was seen again and again:

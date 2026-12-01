@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.0
+## Status: 1.1
 
 One instance per track, one shared window with four views.
 
@@ -33,13 +33,16 @@ One instance per track, one shared window with four views.
   together is a slow swell and is left out; an acoustic arrival is a sharp
   peak. Without attacks to go by (a sustained sound), a waveform match that
   stands clear does the same job.
-- **The exact delay**: the waveform is then asked for it where the sound is
-  known to arrive, and nowhere else, to a fraction of a sample. A wide
-  instrument (a piano: every note has its own distance to every microphone)
-  shows as a gathering of peaks rather than one; among them the delay retained
-  is the one that makes the sum with the main array fullest between 63 Hz and
-  4 kHz. Where the room leaves the waveform nothing exact to say, the arrival
-  of the attacks is used, and polarity and phase are left alone.
+- **The delay is when the note arrives**: as a clap would show it, and as the
+  ear goes by to tell which microphone it hears first. The delay stays within
+  a few tenths of a millisecond of the arrival of the attacks; inside that, the
+  waveform picks the one that makes the sum with the main array fullest
+  between 63 Hz and 4 kHz, to a fraction of a sample. What two microphones
+  share best is often the lows, which do not always arrive when the attacks
+  do: a waveform peak a millisecond away is a ripple of the same arrival, to
+  be mended with polarity or the phase turn (the plugin says when), not with
+  a delay that leaves the attacks apart. The strip shows whether a delay was
+  found on the attacks or on the waveform alone.
 - **Always lined up**: a microphone whose arrival is measured is delayed. What
   it gains, and how much its delay moves through the passage, are shown as
   information; they no longer stop anything. One that could not be placed says

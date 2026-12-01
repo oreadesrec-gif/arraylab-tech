@@ -53,6 +53,34 @@ int main (int argc, char** argv)
     const auto loud = pianoscene::make (sr, seconds + 1.0, mics, 9.0, 1.8, 33);
     const auto elsewhere = pianoscene::make (sr, seconds + 1.0, mics, 3.0, 1.8, 77);
 
+    // A third room, as real halls often are: at the main pair the lows are what the two
+    // microphones share best, and they do not arrive when the attacks do (the soundboard and the
+    // room carry them; the hammers carry the attacks). Here the lows of the main pair come 1.2 ms
+    // early. Lining up on the fullest sum would follow the lows; the notes themselves say otherwise.
+    auto tilted = quiet;
+    {
+        const auto highsFrom = pianoscene::make (sr, seconds + 1.0, mics, 6.0); // the same notes in a louder hall
+        const int early = (int) std::lround (0.0012 * sr);
+        const float k = (float) (1.0 - std::exp (-2.0 * kPi * 350.0 / sr));
+        const auto lows = [&] (const std::vector<float>& x)
+        {
+            auto y = x;
+            for (int pass = 0; pass < 4; ++pass)
+            {
+                float lp = 0.0f;
+                for (auto& v : y) { lp += k * (v - lp); v = lp; }
+            }
+            return y;
+        };
+        for (int far = 3; far <= 4; ++far)
+        {
+            const auto low = lows (quiet.signal[(size_t) far]), lowOfHighs = lows (highsFrom.signal[(size_t) far]);
+            auto& out = tilted.signal[(size_t) far];
+            for (size_t i = 0; i < out.size(); ++i)
+                out[i] = highsFrom.signal[(size_t) far][i] - lowOfHighs[i] + (i + (size_t) early < low.size() ? 2.0f * low[i + (size_t) early] : 0.0f);
+        }
+    }
+
     FakePlayHead head;
     ArrayLabProcessor mainPair, closePair, tail, stranger;
     auto& hub = mainPair.hub();
@@ -132,12 +160,53 @@ int main (int argc, char** argv)
         const juce::String where = room == 0 ? "direct sound 3 dB under the hall: " : "direct sound 9 dB under the hall: ";
         std::printf ("%s%.1f s analysed\n", where.toRawUTF8(), hub.analysedSeconds());
         show (closePair); show (tail); show (stranger);
-        // Half a millisecond either side of what the geometry gives: the early reflections move every arrival a little.
-        check (rc.applied.linedUp && rc.applied.delayLms > closeLeast - 0.5 && rc.applied.delayLms < closeMost + 0.5, where + "the close pair is delayed to the main pair");
-        check (rt.applied.linedUp && rt.applied.delayLms > tailLeast - 0.5 && rt.applied.delayLms < tailMost + 0.5, where + "so is the tail microphone");
+        // Half a millisecond either side of what the geometry gives: the early reflections move
+        // every arrival a little. In the loud hall the first reflections at the main pair, as
+        // loud there as the direct sound, can hold the attacks back by up to a millisecond: that
+        // is the safe side, the close microphone never leads.
+        const double late = room == 0 ? 0.5 : 1.0;
+        check (rc.applied.linedUp && rc.applied.delayLms > closeLeast - 0.5 && rc.applied.delayLms < closeMost + late, where + "the close pair is delayed to the main pair");
+        check (rt.applied.linedUp && rt.applied.delayLms > tailLeast - 0.5 && rt.applied.delayLms < tailMost + late, where + "so is the tail microphone");
         check (rc.results.best.attacksHeard && rt.results.best.attacksHeard, where + "the note attacks are heard at the main pair");
         check (! rs.results.best.measured && ! rs.applied.linedUp && rs.applied.delayLms < 1.0e-9 && rs.applied.note.isNotEmpty(),
                where + "a microphone on another piano is left alone, and says why");
+    }
+
+    // Where the lows and the attacks disagree, the delay is the attacks': that is when the note arrives.
+    {
+        hub.resetAnalysis();
+        hub.startAnalysis();
+        play (tilted);
+        hub.stopAnalysis();
+        std::printf ("lows of the main pair 1.2 ms early: %.1f s analysed\n", hub.analysedSeconds());
+        show (closePair); show (tail);
+        // Where the attacks are sure of the arrival the delay stays by it; where they are only
+        // likely, a waveform peak close by may still have the last word.
+        const auto sureArrival = [&] (const MicInfo& m, double& ms)
+        {
+            double height = 0.0;
+            for (auto& a : m.results.attacks)
+                if (a.sure() && a.found[0].height > height) { height = a.found[0].height; ms = -1000.0 * a.found[0].lag / sr; }
+            return height > 0.0;
+        };
+        {
+            const auto m = info (closePair);
+            double attacks = 0.0;
+            const bool sure = sureArrival (m, attacks);
+            check (sure && m.results.best.onAttacks && m.applied.linedUp && std::abs (m.applied.delayLms - attacks) < 0.45,
+                   "close pair: delayed to where its attacks arrive (" + juce::String (attacks, 2) + " ms), not to where the lows sum best");
+        }
+        {
+            const auto m = info (tail);
+            double attacks = 0.0;
+            const bool sure = sureArrival (m, attacks);
+            check (m.applied.linedUp && m.applied.delayLms > tailLeast - 0.5 && m.applied.delayLms < tailMost + 0.5 && (! sure || std::abs (m.applied.delayLms - attacks) < 0.45),
+                   juce::String ("tail microphone: delayed to the main pair") + (sure ? ", by its attacks (" + juce::String (attacks, 2) + " ms)" : ", by the waveform where its attacks are only likely"));
+        }
+        hub.resetAnalysis();
+        hub.startAnalysis();
+        play (loud);
+        hub.stopAnalysis();
     }
 
     // The delay stays the user's to set.

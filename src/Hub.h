@@ -92,7 +92,9 @@ struct Benefit
     // Is there an arrival to line up on at all? Told by the note attacks, or by a waveform match
     // that stands clear. A microphone with one is always lined up; what it gains is information.
     bool measured = false;
-    bool coarse = false;            // lined up on the attacks alone: the room hides the finer detail
+    bool onAttacks = false;         // the delay is where the note attacks arrive, to within a few tenths of a millisecond
+    bool coarse = false;            // ...and exactly there: the waveform shows no peak of its own at that moment
+    double flippedDb = 0.0;         // the sum at that delay with the polarity turned over
     bool attacksHeard = false;      // the note attacks were found at the main array...
     double attacksLag = 0.0, attacksScore = 0.0; // ...there (samples), this far above chance
 
@@ -118,6 +120,7 @@ struct Candidate
     int polarity = 1;
     double gainDb = 0.0;
     bool coarse = false;     // where the attacks arrive, for want of a waveform peak there
+    bool pinned = false;     // within reach of an arrival of the attacks
     double bonusDb = 0.0;    // a little in favour of the arrival the evidence points to most, and of a real peak
     double score() const noexcept { return gainDb + bonusDb; }
 };
@@ -129,6 +132,9 @@ struct MicResults
     DelayResult vs[kNumRefs];
     DelayResult vsRight[kNumRefs];      // second channel of a stereo spot
     ArrivalResult attacks[3];           // where the note attacks arrive at main L, C and R
+    static constexpr int maxOptions = 8;
+    int numOptions = 0;                 // the delays that were weighed, best first (for the report)
+    Candidate options[maxOptions];
     PhaseCurve curve[kNumRefs];
     ZoneDelays zones[kNumRefs];
     float phaseTrim[kFineBands] {};     // extra phase found by refining against the whole sum
@@ -370,7 +376,7 @@ private:
         OnsetEstimator onset[3];                     // its note attacks against those of main L, C, R
         int onsetRef[3] { -1, -1, -1 };
         std::unique_ptr<OnsetSpectrum> onsets, onsetsRight;
-        struct Window { double lag, reach, evidence; bool fine, clear; };
+        struct Window { double lag, reach, evidence; bool fine, clear, pinned; };
         std::vector<Window> windows;                 // where the sound is known to arrive: delays are looked for there only
         std::vector<float> history;
         std::atomic<bool> rereadRequested { false };

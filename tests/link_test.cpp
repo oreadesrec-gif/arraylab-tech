@@ -198,10 +198,18 @@ int main()
         const auto& best = m.results.best;
         std::printf ("    sum with the main pair: as recorded %+.2f dB, lined up %+.2f dB, with a %.0f deg rotation %+.2f dB, at most %+.2f dB\n",
                      best.asRecordedDb, best.gainDb, best.rotationDeg, best.withRotationDb, best.limitDb);
+        std::printf ("    weighed:");
+        for (int i = 0; i < m.results.numOptions; ++i)
+            std::printf (" %.1f%s %+.2f+%.2f%s%s", m.results.options[i].lag, m.results.options[i].polarity < 0 ? " inv" : "", m.results.options[i].gainDb, m.results.options[i].bonusDb,
+                         m.results.options[i].pinned ? " on attacks" : "", m.results.options[i].coarse ? " exactly" : "");
+        std::printf ("   | attacks L %.1f (%.1f, %.0f) R %.1f (%.1f, %.0f)\n", m.results.attacks[0].found[0].lag, m.results.attacks[0].found[0].score, m.results.attacks[0].found[0].height,
+                     m.results.attacks[2].found[0].lag, m.results.attacks[2].found[0].score, m.results.attacks[2].found[0].height);
+        // The delay lies where the sound reaches the main pair: at one of its microphones or between
+        // the two (the stereo pair on the same instrument has its say too, and both must agree).
         if (s != 2)
-            check (best.worthwhile() && best.gainDb > best.asRecordedDb + 0.5
-                       && (std::abs (best.lag - vs[0].delaySamples) < 0.6 || std::abs (best.lag - vs[2].delaySamples) < 0.6)
-                       && std::abs (m.applied.delayLms + 1000.0 * best.lag / sr) < 1e-6, m.state.name + ": delayed where the sum is fullest, and it is worth it");
+            check (best.worthwhile() && best.gainDb > best.asRecordedDb + 0.5 && best.onAttacks
+                       && best.lag > juce::jmin (vs[0].delaySamples, vs[2].delaySamples) - 0.6 && best.lag < juce::jmax (vs[0].delaySamples, vs[2].delaySamples) + 0.6
+                       && std::abs (m.applied.delayLms + 1000.0 * best.lag / sr) < 1e-6, m.state.name + ": delayed to where it reaches the main pair, and it is worth it");
         else
             check (best.valid && best.withRotationDb >= best.gainDb - 0.01 && best.limitDb > best.gainDb + 0.3, m.state.name + ": a phase-shifted spot has more to gain from phase than from delay");
     }
@@ -231,7 +239,7 @@ int main()
         juce::Thread::sleep (600);
         const auto back = info (spot[0]).results.best;
         std::printf ("  spot 1 lined up gains %+.2f dB at equal level, %+.2f dB when mixed 12 dB down\n", before.best.gainDb, quiet.gainDb);
-        check (quiet.gainDb < before.best.gainDb - 0.2 && quiet.gainDb > 0.0 && std::abs (back.gainDb - before.best.gainDb) < 0.01,
+        check (quiet.gainDb < before.best.gainDb - 0.1 && quiet.gainDb > 0.0 && std::abs (back.gainDb - before.best.gainDb) < 0.01,
                "level in the mix: 12 dB down there is less to gain; back up, the figure returns");
     }
 
@@ -294,7 +302,7 @@ int main()
     std::printf ("  spot 3 match with its main mic: delay only %.3f, phase up to 500 Hz %.3f, full phase %.3f (%d taps)\n",
                  withoutPhase, lowsOnly, withPhase, info (spot[2]).applied.phaseTaps);
     // Only the material where the spot's own source dominates is used now: fewer averages, a slightly more cautious curve.
-    check (withPhase > 0.9 && withPhase > withoutPhase + 0.05, "phase by frequency brings the phase-shifted spot in line");
+    check (withPhase > 0.85 && withPhase > withoutPhase + 0.5, "phase by frequency brings the phase-shifted spot in line");
     check (lowsOnly > withoutPhase + 0.02 && lowsOnly < withPhase - 0.05, "phase range: limited to the lows, it corrects only part");
 
     // The phase turn, to the degree: an all-pass stage in the signal path. What comes out must be

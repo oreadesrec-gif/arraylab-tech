@@ -267,7 +267,7 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 1.0 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.1 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
@@ -287,13 +287,30 @@ juce::String ArrayLabEditor::buildReport() const
         if (const auto& b = m.results.best; ! main (m) && b.valid)
             s << "\tbest " << juce::String (1000.0 * b.lag / m.sampleRate, 3) << "ms pol " << b.polarity << " sum asRecorded " << juce::String (b.asRecordedDb, 2)
               << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB turn " << juce::String (b.turnDeg, 0) << "deg@" << juce::String (b.turnPivotHz, 0) << "Hz " << juce::String (b.withTurnDb, 2) << " limit " << juce::String (b.limitDb, 2)
-              << (b.measured ? (b.coarse ? " MEASURED-ON-ATTACKS" : " MEASURED") : " NO-ARRIVAL") << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
+              << (b.measured ? (b.coarse ? " ON-ATTACKS-EXACTLY" : b.onAttacks ? " ON-ATTACKS" : " ON-WAVEFORM") : " NO-ARRIVAL") << " flipped " << juce::String (b.flippedDb, 2) << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);
+        if (! main (m) && m.results.numOptions > 0)
+        {
+            s << "\toptions";
+            for (int i = 0; i < m.results.numOptions; ++i)
+            {
+                const auto& o = m.results.options[i];
+                s << " " << juce::String (1000.0 * o.lag / m.sampleRate, 2) << "ms:" << (o.polarity < 0 ? "inv:" : "") << juce::String (o.gainDb, 2) << "+" << juce::String (o.bonusDb, 2)
+                  << (o.pinned ? "a" : "w") << (o.coarse ? "!" : "");
+            }
+        }
+        for (int r = 0; r < kNumRefs; ++r)
+            if (const auto& v = m.results.vsRight[r]; v.valid && ! main (m))
+            {
+                s << "\t[R" << r << "] snr " << juce::String (v.snr, 1) << (v.coarse ? " coarse" : "") << " peaks";
+                for (int p = 0; p < juce::jmin (3, v.numPeaks); ++p) s << " " << juce::String (1000.0 * v.peaks[p].lag / m.sampleRate, 2) << "ms:" << juce::String (v.peaks[p].value, 2) << ":" << juce::String (v.peaks[p].gainDb, 1) << "dB";
+            }
         for (int r = 0; r < kNumRefs; ++r)
             if (const auto& v = m.results.vs[r]; v.valid && ! main (m))
             {
-                s << "\t[" << r << "] snr " << juce::String (v.snr, 1) << " cluster " << juce::String (v.clusterRatio, 1) << (v.coarse ? " coarse" : "") << " frames " << v.frames;
+                s << "\t[" << r << "] snr " << juce::String (v.snr, 1) << " cluster " << juce::String (v.clusterRatio, 1) << "@" << juce::String (1000.0 * v.clusterLag / m.sampleRate, 2) << "ms"
+                  << (v.focused ? " focused" : "") << (v.coarse ? " coarse" : "") << " frames " << v.frames;
                 if (r < 3 && m.results.attacks[r].count > 0)
                 {
                     s << " attacks";

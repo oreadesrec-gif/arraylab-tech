@@ -135,7 +135,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     measureLock = &toggle (mic, notMain);
 
     header ("DELAY AND POLARITY", notMain);
-    alignTo = &combo ("Line up with", { "Whatever makes the sum fullest", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
+    alignTo = &combo ("Line up with", { "Automatic: where its notes arrive", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
     delayOn = &toggle (mic, notMain);
     polarityOn = &toggle (mic, notMain);
 
@@ -400,7 +400,8 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                                           + (best.attacksLag <= 0.0 ? " ms after they reach it.\n" : " ms before they reach it.\n")
                                     : juce::String ("Its note attacks are not clearly heard at the main array.\n"))
                + (! best.measured ? juce::String ("No clear arrival to line up on.\n")
-                                  : "Lined up: " + db (best.improvementDb()) + " in all.\n")
+                                  : juce::String (best.onAttacks ? "Lined up on its note attacks: " : "Lined up on the waveform: ") + db (best.improvementDb()) + " in all"
+                                        + (best.flippedDb > best.gainDb + 0.3 ? "; with the polarity turned over the sum would be " + db (best.flippedDb) : juce::String()) + ".\n")
                + meas;
     }
     measured->setText (meas.isEmpty() ? "Nothing yet. Press Analyze, then play the music." : meas.trimEnd(), juce::dontSendNotification);
