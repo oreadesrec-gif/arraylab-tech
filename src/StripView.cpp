@@ -43,10 +43,26 @@ public:
         const auto byHand = [this] (double ms) { edit ([ms] (MicState& m) { m.manualDelay = true; m.manualDelayMs = ms; m.delayOn = true; }); };
         delay.onValueChange = [this, byHand] { byHand (delay.getValue()); };
         rotation.onValueChange = [this] { edit ([this] (MicState& m) { m.phaseRotationDeg = rotation.getValue(); m.phaseTrimMs = 0.0; }); };
+        // How the microphone is treated: the analysis's choice, one of the three ways, or by hand.
         automatic.onClick = [this, byHand]
         {
-            if (manual || offset) edit ([] (MicState& m) { m.manualDelay = false; m.offsetMs = 0.0; });
-            else                  byHand (shown); // holds the delay where it is, whatever a later analysis finds
+            juce::PopupMenu menu;
+            const bool free = ! manual;
+            menu.addItem (1, "Automatic:  line it up, unless the sum is the poorer for it", true, free && strategy == Strategy::automatic);
+            menu.addSeparator();
+            menu.addItem (2, "Align:  delay it to where its sound reaches the main array", true, free && strategy == Strategy::align);
+            menu.addItem (3, "Behind:  a few milliseconds later, the main array leads and the two no longer comb", true, free && strategy == Strategy::behind);
+            menu.addItem (4, "Phase only:  no delay; its polarity, and the phase turn if you use it", true, free && strategy == Strategy::phaseOnly);
+            menu.addSeparator();
+            menu.addItem (5, "By hand:  hold the delay at " + juce::String (shown, 3) + " ms (drag or type to change it)", true, manual);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&automatic),
+                                [safe = juce::Component::SafePointer<Row> (this), byHand] (int choice)
+                                {
+                                    if (safe == nullptr || choice == 0) return;
+                                    if (choice == 5) { byHand (safe->shown); return; }
+                                    const auto wanted = choice == 2 ? Strategy::align : choice == 3 ? Strategy::behind : choice == 4 ? Strategy::phaseOnly : Strategy::automatic;
+                                    safe->edit ([wanted] (MicState& m) { m.manualDelay = false; m.offsetMs = 0.0; m.strategy = wanted; });
+                                });
         };
         addAndMakeVisible (automatic);
 
@@ -126,8 +142,12 @@ public:
 
         const auto& best = info.results.best;
         const bool lined = a.linedUp && ! a.manual;
-        gain.setText (best.valid && best.measured ? signedDb (best.improvementDb()) : juce::String ("-"), juce::dontSendNotification);
-        gain.setColour (juce::Label::textColourId, lined && best.worthwhile() ? ui::good : ui::dim);
+        strategy = m.strategy;
+        // What the sum gains by the way the microphone is treated, against the way it was recorded.
+        const bool aligned = a.inUse == Strategy::align;
+        const double gained = aligned ? best.improvementDb() : a.useDb - best.asRecordedDb;
+        gain.setText (best.valid && (best.measured || ! aligned) && ! a.manual ? signedDb (gained) : juce::String ("-"), juce::dontSendNotification);
+        gain.setColour (juce::Label::textColourId, lined && gained >= Benefit::worthwhileDb ? ui::good : ui::dim);
 
         on.setToggleState (m.enabled, juce::dontSendNotification);
         shown = std::abs (a.delayLms) >= std::abs (a.delayRms) ? a.delayLms : a.delayRms;
@@ -144,11 +164,15 @@ public:
         delay.setTooltip (manual ? (a.hasAuto ? "Set by hand. The analysis reads " + juce::String (a.autoDelayMs, 3) + " ms: Auto returns to it."
                                               : juce::String ("Set by hand."))
                                  : "Drag, or double-click to type a value, to set this delay by hand.");
-        automatic.setButtonText (manual ? "Hand" : offset ? "Auto+" : "Auto");
-        automatic.setColour (juce::TextButton::buttonColourId, manual || offset ? ui::warn.darker (0.4f) : ui::good.darker (0.5f));
-        automatic.setTooltip (manual ? juce::String ("The delay is set by hand. Click to return to the one the analysis found.")
-                              : offset ? "The delay follows the analysis, plus " + juce::String (m.offsetMs, 3) + " ms nudged in an earlier version. Click to drop that offset."
-                                       : juce::String ("The delay follows the analysis. Click to hold it where it is."));
+        automatic.setButtonText (manual ? "Hand" : m.strategy == Strategy::align ? "Align" : m.strategy == Strategy::behind ? "Behind" : m.strategy == Strategy::phaseOnly ? "Phase"
+                                                 : offset ? "Auto+" : "Auto");
+        automatic.setColour (juce::TextButton::buttonColourId, manual || offset ? ui::warn.darker (0.4f) : m.strategy == Strategy::automatic ? ui::good.darker (0.5f) : ui::accent.darker (0.4f));
+        automatic.setTooltip (manual ? juce::String ("The delay is set by hand. Click to choose how this microphone is treated.")
+                              : offset ? "Automatic, plus " + juce::String (m.offsetMs, 3) + " ms nudged in an earlier version: choosing any line of the menu drops that offset."
+                              : m.strategy == Strategy::automatic ? juce::String ("Automatic: lined up, unless the sum is clearly the poorer for it. Click for the other ways: Align, Behind, Phase only, By hand.")
+                              : m.strategy == Strategy::align ? juce::String ("Align: delayed to where its sound reaches the main array. Click to change.")
+                              : m.strategy == Strategy::behind ? juce::String ("Behind: a few milliseconds after its arrival; the main array leads. Click to change.")
+                                                               : juce::String ("Phase only: not delayed; its polarity and phase are set. Click to change."));
         automatic.setEnabled (m.enabled);
         flip.setToggleState (a.polarity < 0, juce::dontSendNotification);
         flip.setEnabled (m.enabled && m.polarityOn);
@@ -182,6 +206,16 @@ public:
         const double driftMs = r.stabilityWindows >= 2 && rate > 0.0 ? 1000.0 * r.stabilitySpread / rate : 0.0;
         if (! best.valid)
             steady.setText ({}, juce::dontSendNotification);
+        else if (! a.manual && a.inUse == Strategy::phaseOnly)
+        {
+            steady.setText (a.advised ? "left as is" : "phase only", juce::dontSendNotification);
+            steady.setColour (juce::Label::textColourId, a.advised ? ui::warn : ui::text);
+        }
+        else if (! a.manual && a.inUse == Strategy::behind)
+        {
+            steady.setText ("behind", juce::dontSendNotification);
+            steady.setColour (juce::Label::textColourId, ui::text);
+        }
         else if (! best.measured)
         {
             steady.setText ("no arrival", juce::dontSendNotification);
@@ -229,7 +263,7 @@ public:
         delay.setBounds (C::delay, y, C::minus - C::delay - 4, h);
         minus.setBounds (C::minus, y, 22, h);
         plus.setBounds (C::plus, y, 22, h);
-        automatic.setBounds (C::automatic, y, 44, h);
+        automatic.setBounds (C::automatic, y, 56, h);
         flip.setBounds (C::flip, y, 30, h);
         rotation.setBounds (C::rotation, y, C::measured - C::rotation - 6, h);
         measured.setBounds (C::measured, y, 46, h);
@@ -256,6 +290,7 @@ private:
     int slot = -1;
     double rate = 48000.0, shown = 0.0, suggested = 0.0, suggestedPivot = 250.0, suggestedTrim = 0.0;
     bool selected = false, refreshing = false, manual = false, offset = false;
+    Strategy strategy = Strategy::automatic;
     juce::Colour colour;
     juce::Label name, gain, steady;
     juce::Slider delay, rotation;
@@ -339,7 +374,8 @@ void StripView::paint (juce::Graphics& g)
     title (Columns::name, 150, "Microphone");
     title (Columns::on, 40, "Mic");
     title (Columns::gain, 64, "To gain");
-    title (Columns::delayIn, 230, "Delay  (drag or type; -/+ 1 sample)");
+    title (Columns::delayIn, 180, "Delay  (drag or type; -/+)");
+    title (Columns::automatic, 60, "Treat");
     title (Columns::polarityIn, 64, "Polarity");
     title (Columns::rotationIn, 110, "Phase turn");
     title (Columns::measured, 50, "Meas.");
@@ -348,6 +384,6 @@ void StripView::paint (juce::Graphics& g)
     title (Columns::solo, 100, "Hear with main");
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Move a delay and it is yours; Auto returns to the analysis.  Each \"in\" bypasses one function.  Meas.: the phase turn found.",
+    g.drawText ("Treat: Auto, Align, Behind, Phase only, or by hand (move the delay).  Each \"in\" bypasses one function.  Meas.: the phase turn found.",
                 getLocalBounds().reduced (8, 6).removeFromTop (26).withTrimmedLeft (440), juce::Justification::centredLeft, true);
 }

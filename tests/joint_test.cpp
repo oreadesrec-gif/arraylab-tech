@@ -156,7 +156,13 @@ int main()
         const auto& best = rd.results.best;
         std::printf ("  D: delay %.2f samples, sum %+.2f dB; the analysis proposes a turn of %+.0f deg at %.0f Hz with the delay moved by %+.1f samples: sum %+.2f dB (a perfect phase would give %+.2f dB)\n",
                      best.lag, best.gainDb, best.turnDeg, best.turnPivotHz, -best.turnShift, best.withTurnDb, best.limitDb);
-        check (rd.applied.hasSuggestedRotation && std::abs (rd.applied.suggestedRotationDeg) > 20.0 && best.withTurnDb > best.gainDb + 0.2 && best.withTurnDb > best.limitDb - 0.15,
+        // The same stage can be named in more than one way (so many degrees at such a frequency):
+        // what tells one all-pass from another is where it has turned by a quarter of a circle.
+        const auto corner = [&] (double degrees, double pivot) { return pivot / std::tan (0.5 * std::abs (degrees) * kPi / 180.0); };
+        const double found = corner (best.turnDeg, best.turnPivotHz), there = corner (-70.0, 400.0);
+        std::printf ("     that stage turns by 90 degrees at %.0f Hz; the one in the main microphone's path, at %.0f Hz\n", found, there);
+        check (rd.applied.hasSuggestedRotation && best.turnDeg < -5.0 && found > 0.7 * there && found < 1.4 * there
+                   && best.withTurnDb > best.gainDb + 0.2 && best.withTurnDb > best.limitDb - 0.15,
                "D: a phase stage in the main microphone's path is found, and a matching turn proposed");
         // Using it: the turn, with its touch of delay, and both out again with the turn's own bypass.
         const double before = rd.applied.delayLms;

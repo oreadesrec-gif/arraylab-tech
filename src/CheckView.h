@@ -7,7 +7,8 @@ class CheckView : public juce::Component
 {
 public:
     CheckView();
-    void update (const arraylab::CheckData&, const juce::String& focusName, bool playing, bool bypassed, bool matching);
+    /** `issues`: for each of the worst bumps and dips of the data, the names of the two microphones behind it. */
+    void update (const arraylab::CheckData&, const juce::String& focusName, bool playing, bool bypassed, bool matching, const juce::StringArray& issues = {});
     std::function<void()> onRefine, onClearRefine;
     std::function<void (bool)> onMatch;
     bool focusOnSelected() const { return focusButton.getToggleState(); }
@@ -17,6 +18,7 @@ public:
 private:
     arraylab::CheckData data;
     juce::String focusName;
+    juce::StringArray issueNames;
     bool playing = false, bypassed = false;
     juce::TextButton allButton { "All microphones" }, focusButton { "Main array + selected microphone" }, refineButton { "Refine phase on the sum" }, clearButton { "Undo refine" };
     juce::ToggleButton matchButton { "Match level for A/B" };

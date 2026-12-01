@@ -2178,6 +2178,7 @@ void Hub::check()
         double dL, dR, level; float gL, gR, bL, bR, xLR, xRL;
         float correction[kFineBands];
         PhaseTurn stage;
+        Role role;
     };
     std::vector<Entry> entries;
     const int focus = refining ? -1 : checkFocus.load();
@@ -2195,7 +2196,7 @@ void Hub::check()
             const bool main = isMain (s.state.role);
             if (focus >= 0 && ! main && i != focus) continue;
             Entry e;
-            e.slot = i; e.main = main;
+            e.slot = i; e.main = main; e.role = s.state.role;
             e.monoOut = s.numOut.load() == 1;
             e.stereo = s.numIn.load() == 2 && ! s.live.fromMono.load();
             e.phase = s.live.phaseOn.load();
@@ -2235,6 +2236,19 @@ void Hub::check()
         refineFrames = 0;
     }
 
+    // Each microphone's own share of each bus, kept up to a few kilohertz: what tells how they add up.
+    const int partBins = juce::jmin (bins, (int) (CheckData::addTop * n / sr) + 1);
+    for (int bus = 0; bus < 2; ++bus)
+    {
+        partBefore[bus].resize (entries.size());
+        partAfter[bus].resize (entries.size());
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            partBefore[bus][i].assign ((size_t) partBins, {});
+            partAfter[bus][i].assign ((size_t) partBins, {});
+        }
+    }
+
     for (size_t index = 0; index < entries.size(); ++index)
     {
         auto& e = entries[index];
@@ -2248,9 +2262,16 @@ void Hub::check()
             const auto& x = tgtSpectrum->bins();
 
             // What this channel sends to the left and right buses, bypassed and corrected.
-            // A mono track is taken as panned to the centre by the mixer.
+            // A mono track is taken as panned to the centre by the mixer; the left and right
+            // microphones of a main array, each to its own side.
             double beforeGain[2], afterGain[2];
-            if (e.monoOut)       { beforeGain[0] = beforeGain[1] = 0.70710678 * e.bL; afterGain[0] = afterGain[1] = 0.70710678 * e.gL; }
+            if (e.monoOut && (e.role == Role::mainL || e.role == Role::mainR))
+            {
+                const int side = e.role == Role::mainL ? 0 : 1;
+                beforeGain[side] = e.bL; afterGain[side] = e.gL;
+                beforeGain[1 - side] = afterGain[1 - side] = 0.0;
+            }
+            else if (e.monoOut)  { beforeGain[0] = beforeGain[1] = 0.70710678 * e.bL; afterGain[0] = afterGain[1] = 0.70710678 * e.gL; }
             else if (e.stereo)   { beforeGain[0] = ch == 0 ? e.bL : 0.0; beforeGain[1] = ch == 1 ? e.bR : 0.0;
                                    afterGain[0] = ch == 0 ? e.gL : e.xRL; afterGain[1] = ch == 1 ? e.gR : e.xLR; }
             else                 { beforeGain[0] = e.bL; beforeGain[1] = e.bR; afterGain[0] = e.gL; afterGain[1] = e.gR; }
@@ -2271,6 +2292,11 @@ void Hub::check()
                     const auto after = bypass ? before : std::complex<float> (shaped * afterGain[bus] * turn[bus]);
                     busBefore[bus][(size_t) k] += before;
                     busAfter[bus][(size_t) k] += after;
+                    if (k < partBins)
+                    {
+                        partBefore[bus][index][(size_t) k] += before;
+                        partAfter[bus][index][(size_t) k] += after;
+                    }
                     if (e.main)                 busMain[bus][(size_t) k] += before;
                     else if (e.slot == focus) { busFocusBefore[bus][(size_t) k] += before; busFocusAfter[bus][(size_t) k] += after; }
                     if (e.refine)               micBus[bus][index][(size_t) k] += after;
@@ -2333,11 +2359,74 @@ void Hub::check()
     {
         for (auto& b : bandBefore) b = 0.0;
         for (auto& b : bandAfter) b = 0.0;
+        for (auto& b : ownBefore) b = 0.0;
+        for (auto& b : ownAfter) b = 0.0;
         for (auto& c : corrState) c = 0.0;
+        pairSums.clear();
         checkedFocus = focus;
     }
     double pb[CheckData::numBands] {}, pa[CheckData::numBands] {}, corr[5] {};
     const double span = std::log (CheckData::high / CheckData::low);
+    const auto bandOf = [&] (int k)
+    {
+        const double f = k * sr / n;
+        return f < CheckData::low || f >= CheckData::high ? -1 : juce::jlimit (0, CheckData::numBands - 1, (int) (std::log (f / CheckData::low) / span * CheckData::numBands));
+    };
+
+    // The parts one by one, and two by two: where the sum departs from its parts, two of them are
+    // adding up or cancelling. With many microphones only the loudest are taken two by two.
+    double ob[CheckData::numBands] {}, oa[CheckData::numBands] {};
+    static thread_local std::vector<int> binBand;
+    binBand.resize ((size_t) partBins);
+    for (int k = 0; k < partBins; ++k) binBand[(size_t) k] = k == 0 ? -1 : bandOf (k);
+    std::vector<std::pair<double, int>> loudest;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        double power = 0.0;
+        for (int k = 1; k < partBins; ++k)
+            if (const int b = binBand[(size_t) k]; b >= 0)
+                for (int bus = 0; bus < 2; ++bus)
+                {
+                    const double before = std::norm (partBefore[bus][i][(size_t) k]), after = std::norm (partAfter[bus][i][(size_t) k]);
+                    ob[b] += before;
+                    oa[b] += after;
+                    power += after;
+                }
+        loudest.push_back ({ -power, (int) i });
+    }
+    std::sort (loudest.begin(), loudest.end());
+    if (loudest.size() > 24) loudest.resize (24);
+    for (auto& p : pairSums) p.a = -p.a - 2; // marked stale until seen again
+    for (size_t x = 0; x < loudest.size(); ++x)
+        for (size_t y = x + 1; y < loudest.size(); ++y)
+        {
+            const int i = juce::jmin (loudest[x].second, loudest[y].second), j = juce::jmax (loudest[x].second, loudest[y].second);
+            const int slotA = entries[(size_t) i].slot, slotB = entries[(size_t) j].slot;
+            double before[CheckData::numBands] {}, after[CheckData::numBands] {};
+            for (int bus = 0; bus < 2; ++bus)
+            {
+                const auto* b1 = partBefore[bus][(size_t) i].data(); const auto* b2 = partBefore[bus][(size_t) j].data();
+                const auto* a1 = partAfter[bus][(size_t) i].data();  const auto* a2 = partAfter[bus][(size_t) j].data();
+                for (int k = 1; k < partBins; ++k)
+                    if (const int b = binBand[(size_t) k]; b >= 0)
+                    {
+                        before[b] += 2.0 * ((double) b1[k].real() * b2[k].real() + (double) b1[k].imag() * b2[k].imag());
+                        after[b] += 2.0 * ((double) a1[k].real() * a2[k].real() + (double) a1[k].imag() * a2[k].imag());
+                    }
+            }
+            PairSum* sum = nullptr;
+            for (auto& p : pairSums)
+                if ((p.a == slotA || p.a == -slotA - 2) && p.b == slotB) { sum = &p; break; }
+            if (sum == nullptr) { pairSums.emplace_back(); sum = &pairSums.back(); sum->b = slotB; std::copy (before, before + CheckData::numBands, sum->before); std::copy (after, after + CheckData::numBands, sum->after); }
+            else
+                for (int b = 0; b < CheckData::numBands; ++b)
+                {
+                    sum->before[b] += 0.25 * (before[b] - sum->before[b]);
+                    sum->after[b] += 0.25 * (after[b] - sum->after[b]);
+                }
+            sum->a = slotA;
+        }
+    pairSums.erase (std::remove_if (pairSums.begin(), pairSums.end(), [] (const PairSum& p) { return p.a < 0; }), pairSums.end());
     for (int k = 1; k < bins - 1; ++k)
     {
         const double f = k * sr / n;
@@ -2360,6 +2449,8 @@ void Hub::check()
     {
         bandBefore[b] += mix * (pb[b] - bandBefore[b]);
         bandAfter[b] += mix * (pa[b] - bandAfter[b]);
+        ownBefore[b] += mix * (ob[b] - ownBefore[b]);
+        ownAfter[b] += mix * (oa[b] - ownAfter[b]);
     }
     for (int i = 0; i < 5; ++i) corrState[i] += mix * (corr[i] - corrState[i]);
     checkPrimed = true;
@@ -2387,6 +2478,66 @@ void Hub::check()
     d.refinePasses = refinePassesTotal.load();
     d.refinePass = refinePassesLeft.load() > 0 ? d.refinePasses - refinePassesLeft.load() + 1 : 0;
     d.refined = anyTrim;
+
+    // How the microphones add up: the sum against its parts. Then its bumps and dips: what is left
+    // of that curve once its broad trend is taken out, and for the worst of them, which two
+    // microphones are behind it.
+    {
+        const auto centre = [&] (int b) { return CheckData::low * std::exp (span * (b + 0.5) / CheckData::numBands); };
+        int first = CheckData::numBands, last = -1;
+        for (int b = 0; b < CheckData::numBands; ++b)
+        {
+            const bool read = centre (b) <= CheckData::addTop && ownBefore[b] > 0.0 && ownAfter[b] > 0.0;
+            d.addBefore[b] = read ? (float) (10.0 * std::log10 (juce::jmax (1.0e-3, bandBefore[b] / ownBefore[b]))) : 0.0f;
+            d.addAfter[b] = read ? (float) (10.0 * std::log10 (juce::jmax (1.0e-3, bandAfter[b] / ownAfter[b]))) : 0.0f;
+            if (read && centre (b) >= 80.0) { first = juce::jmin (first, b); last = juce::jmax (last, b); }
+        }
+        if (last - first >= 12)
+        {
+            d.hasAdd = true;
+            float left[2][CheckData::numBands] {};
+            for (int state = 0; state < 2; ++state)
+            {
+                const float* curve = state == 0 ? d.addBefore : d.addAfter;
+                double squares = 0.0;
+                for (int b = first; b <= last; ++b)
+                {
+                    double trend = 0.0;
+                    int used = 0;
+                    for (int i = juce::jmax (first, b - 5); i <= juce::jmin (last, b + 5); ++i) { trend += curve[i]; ++used; }
+                    left[state][b] = curve[b] - (float) (trend / used);
+                    squares += (double) left[state][b] * left[state][b];
+                }
+                (state == 0 ? d.evenBefore : d.evenAfter) = std::sqrt (squares / (last - first + 1));
+            }
+
+            const int heard = bypass ? 0 : 1;
+            const float* curve = heard == 0 ? d.addBefore : d.addAfter;
+            bool taken[CheckData::numBands] {};
+            for (int found = 0; found < CheckData::maxIssues; ++found)
+            {
+                int worst = -1;
+                for (int b = first; b <= last; ++b)
+                    if (! taken[b] && std::abs (left[heard][b]) >= 1.0f && (worst < 0 || std::abs (left[heard][b]) > std::abs (left[heard][worst])))
+                        worst = b;
+                if (worst < 0) break;
+                for (int b = juce::jmax (first, worst - 3); b <= juce::jmin (last, worst + 3); ++b) taken[b] = true;
+
+                // The two microphones that do most of it there: adding for a bump, cancelling for a dip.
+                juce::ignoreUnused (curve);
+                CheckData::Issue issue { centre (worst), left[heard][worst], -1, -1 }; // how far it stands out from its surroundings
+                double most = 0.0;
+                for (auto& p : pairSums)
+                {
+                    double here = 0.0;
+                    for (int b = juce::jmax (first, worst - 1); b <= juce::jmin (last, worst + 1); ++b) here += heard == 0 ? p.before[b] : p.after[b];
+                    if (left[heard][worst] < 0.0f) here = -here;
+                    if (here > most) { most = here; issue.slotA = p.a; issue.slotB = p.b; }
+                }
+                d.issues[d.numIssues++] = issue;
+            }
+        }
+    }
 
     // For an equal-loudness comparison with Bypass all: undo the level the corrections add.
     if (focus < 0 && ! bypass)

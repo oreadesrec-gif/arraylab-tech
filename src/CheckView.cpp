@@ -22,9 +22,9 @@ CheckView::CheckView()
     addAndMakeVisible (matchButton);
 }
 
-void CheckView::update (const CheckData& d, const juce::String& name, bool isPlaying, bool isBypassed, bool matching)
+void CheckView::update (const CheckData& d, const juce::String& name, bool isPlaying, bool isBypassed, bool matching, const juce::StringArray& issues)
 {
-    data = d; focusName = name; playing = isPlaying; bypassed = isBypassed;
+    data = d; focusName = name; playing = isPlaying; bypassed = isBypassed; issueNames = issues;
     matchButton.setToggleState (matching, juce::dontSendNotification);
     refineButton.setEnabled (d.refinePass == 0);
     clearButton.setEnabled (d.refined && d.refinePass == 0);
@@ -68,29 +68,115 @@ void CheckView::paint (juce::Graphics& g)
     }
     else
     {
-        const double v = data.gainAll;
-        const auto colour = bypassed ? ui::dim : v > 0.3 ? ui::good : v < -0.3 ? ui::bad : ui::text;
+        // Two things are judged: how full the sum is, and how even. A sum that piles up in one
+        // band and cancels in the next is coloured, whatever it gains in level.
+        const double v = data.gainAll, uneven = data.hasAdd ? data.evenAfter - data.evenBefore : 0.0;
+        const bool worse = v < -0.3 || uneven > 0.3, better = ! worse && (v > 0.3 || uneven < -0.15);
+        const auto colour = bypassed ? ui::dim : worse ? ui::bad : better ? ui::good : ui::text;
+        const auto amount = [] (double x) { return juce::String (std::abs (x), 1) + " dB"; };
+        juce::String headline = bypassed ? "Bypass all is on: nothing is being corrected."
+                                : std::abs (v) <= 0.3 && std::abs (uneven) <= 0.15 ? "The corrections change little: " + signedDb (v) + "."
+                                : "With the corrections the sum is " + (std::abs (v) <= 0.3 ? juce::String ("as full") : amount (v) + (v > 0.0 ? " fuller" : " thinner"));
+        if (! bypassed && data.hasAdd && ! (std::abs (v) <= 0.3 && std::abs (uneven) <= 0.15))
+            headline << (uneven > 0.15 ? (v >= -0.3 ? ", but less even." : ", and less even.") : uneven < -0.15 ? (v < -0.3 ? ", but more even." : ", and more even.") : ", and as even.");
         g.setColour (colour);
         g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-        g.drawText (bypassed ? "Bypass all is on: nothing is being corrected."
-                             : v > 0.3 ? "The corrections help: the sum is " + signedDb (v) + " fuller."
-                             : v < -0.3 ? "The corrections hurt: the sum is " + signedDb (v) + " thinner."
-                             : "The corrections change little: " + signedDb (v) + ".",
-                    verdict.removeFromTop (28), juce::Justification::left);
+        g.drawText (headline, verdict.removeFromTop (28), juce::Justification::left);
         g.setFont (juce::FontOptions (14.0f));
         g.setColour (ui::text);
         juce::String detail = "Lows (below 250 Hz) " + signedDb (data.gainLow) + "      Mids " + signedDb (data.gainMid)
                               + "      Highs (above 2 kHz) " + signedDb (data.gainHigh);
+        if (data.hasAdd)
+            detail << "      Bumps and dips: " << juce::String (data.evenAfter, 1) << " dB (" << juce::String (data.evenBefore, 1) << " dB as recorded)";
         if (focusOnSelected() && data.hasCorrelation)
             detail << "      Correlation with the main array: " << juce::String (data.correlationBefore, 2) << " -> " << juce::String (data.correlationAfter, 2);
         g.drawText (detail, verdict.removeFromTop (22), juce::Justification::left);
     }
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Grey: as recorded.  Blue: with the corrections.  Green: where they add, red: where they cancel.",
+    g.drawText ("Top: the sum itself. Grey: as recorded. Blue: with the corrections. Green: where they add, red: where they cancel.",
                 verdict.removeFromTop (16), juce::Justification::left);
-    g.drawText ("Match level: equal loudness with and without Bypass all. Levels are those set in the Mix view (Level in mix), else as recorded.",
+    g.drawText ("Bottom: how the microphones add up. On the line they add like strangers; above they pile up, below they cancel. An even curve is an uncoloured sum.",
                 verdict.removeFromTop (16), juce::Justification::left);
+
+    // The lower third: how the microphones add up, with the two behind each of the worst bumps and dips.
+    auto addArea = area.removeFromBottom (juce::jmax (120, area.getHeight() * 2 / 5)).toFloat();
+    {
+        auto plot = addArea.reduced (0.0f, 6.0f);
+        plot.removeFromLeft (38.0f);
+        plot.removeFromBottom (20.0f);
+        g.setColour (ui::panel);
+        g.fillRect (plot);
+        const float range = 6.0f; // dB either side of the line
+        const auto xOf = [&] (double f) { return plot.getX() + plot.getWidth() * (float) (std::log (f / CheckData::low) / std::log (CheckData::high / CheckData::low)); };
+        const auto yOf = [&] (float db) { return plot.getCentreY() - plot.getHeight() * 0.5f * juce::jlimit (-1.0f, 1.0f, db / range); };
+        g.setFont (juce::FontOptions (11.0f));
+        for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
+        {
+            g.setColour (ui::line.withAlpha (0.7f));
+            g.drawVerticalLine ((int) xOf (f), plot.getY(), plot.getBottom());
+            g.setColour (ui::dim);
+            g.drawText (f >= 1000.0 ? juce::String (f / 1000.0, 0) + " k" : juce::String (f, 0), (int) xOf (f) - 20, (int) plot.getBottom() + 3, 40, 14, juce::Justification::centred);
+        }
+        for (float db = -range; db <= range; db += 3.0f)
+        {
+            g.setColour (ui::line.withAlpha (std::abs (db) < 0.01f ? 1.0f : 0.6f));
+            g.drawHorizontalLine ((int) yOf (db), plot.getX(), plot.getRight());
+            g.setColour (ui::dim);
+            g.drawText ((db > 0.0f ? "+" : "") + juce::String ((int) db), (int) plot.getX() - 38, (int) yOf (db) - 7, 32, 14, juce::Justification::right);
+        }
+        if (data.valid && data.hasAdd)
+        {
+            const double span = std::log (CheckData::high / CheckData::low);
+            const auto fOf = [&] (int b) { return CheckData::low * std::exp (span * (b + 0.5) / CheckData::numBands); };
+            juce::Path before, after;
+            bool started = false;
+            for (int b = 0; b < CheckData::numBands && fOf (b) <= CheckData::addTop; ++b)
+            {
+                const float x = xOf (fOf (b));
+                if (! started) { before.startNewSubPath (x, yOf (data.addBefore[b])); after.startNewSubPath (x, yOf (data.addAfter[b])); started = true; }
+                else           { before.lineTo (x, yOf (data.addBefore[b])); after.lineTo (x, yOf (data.addAfter[b])); }
+            }
+            g.setColour (ui::dim);
+            g.strokePath (before, juce::PathStrokeType (1.5f));
+            g.setColour (bypassed ? ui::accent.withAlpha (0.4f) : ui::accent);
+            g.strokePath (after, juce::PathStrokeType (2.0f));
+
+            // The worst bumps and dips, numbered on the curve and named in the corner.
+            g.setFont (juce::FontOptions (12.0f));
+            juce::StringArray lines;
+            for (int i = 0; i < data.numIssues; ++i)
+            {
+                const auto& issue = data.issues[i];
+                int band = 0;
+                for (int b = 0; b < CheckData::numBands; ++b) if (std::abs (fOf (b) - issue.hz) < std::abs (fOf (band) - issue.hz)) band = b;
+                const float x = xOf (issue.hz), y = yOf (bypassed ? data.addBefore[band] : data.addAfter[band]);
+                g.setColour (ui::warn);
+                g.fillEllipse (x - 8.0f, y - 8.0f, 16.0f, 16.0f);
+                g.setColour (ui::bg);
+                g.drawText (juce::String (i + 1), juce::Rectangle<float> (x - 8.0f, y - 8.0f, 16.0f, 16.0f), juce::Justification::centred, false);
+                lines.add (juce::String (i + 1) + "   " + (issue.db >= 0.0 ? "a bump of " : "a dip of ") + juce::String (std::abs (issue.db), 1) + " dB at "
+                           + (issue.hz >= 1000.0 ? juce::String (issue.hz / 1000.0, 1) + " kHz" : juce::String (juce::roundToInt (issue.hz)) + " Hz")
+                           + (i < issueNames.size() && issueNames[i].isNotEmpty() ? ":   " + issueNames[i] : juce::String()));
+            }
+            if (! lines.isEmpty())
+            {
+                const float w = 400.0f, h = 16.0f * (float) lines.size() + 8.0f;
+                const auto box = juce::Rectangle<float> (plot.getRight() - w - 6.0f, plot.getY() + 6.0f, w, h);
+                g.setColour (ui::bg.withAlpha (0.88f));
+                g.fillRoundedRectangle (box, 4.0f);
+                g.setColour (ui::warn);
+                for (int i = 0; i < lines.size(); ++i)
+                    g.drawText (lines[i], box.reduced (8.0f, 4.0f).withHeight (16.0f).translated (0.0f, 16.0f * (float) i), juce::Justification::left, false);
+            }
+        }
+        else
+        {
+            g.setColour (ui::dim);
+            g.setFont (juce::FontOptions (12.5f));
+            g.drawText (data.valid ? "Listening..." : "", plot.reduced (10.0f), juce::Justification::centredTop, false);
+        }
+    }
 
     // Curves.
     auto plot = area.reduced (0, 6).toFloat();

@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.1
+## Status: 1.2
 
 One instance per track, one shared window with four views.
 
@@ -43,10 +43,23 @@ One instance per track, one shared window with four views.
   be mended with polarity or the phase turn (the plugin says when), not with
   a delay that leaves the attacks apart. The strip shows whether a delay was
   found on the attacks or on the waveform alone.
-- **Always lined up**: a microphone whose arrival is measured is delayed. What
-  it gains, and how much its delay moves through the passage, are shown as
-  information; they no longer stop anything. One that could not be placed says
-  so and stays as recorded until analysed longer or set by hand.
+- **Full, and even**: the yardstick is no longer how full a sum is alone. A sum
+  that piles up in one band and cancels in the next is coloured, and that is
+  heard long before a fraction of a decibel of level. Every choice is judged on
+  both: the gain of the sum, less its bumps and dips (read a quarter of an
+  octave at a time: finer teeth of a comb are not heard as colour).
+- **Three ways to treat a microphone**, chosen on its strip (Treat):
+  *Align*, delayed to where its sound reaches the main array; *Behind*, 4 to
+  12 ms later, so that the main array leads and the two no longer comb in the
+  mids and highs (the place in that span is the one that suits the lows best);
+  *Phase only*, not delayed at all, only its polarity and its phase turn set.
+  *Automatic* lines a microphone up unless the sum is clearly the poorer for
+  it; then it is left where it was recorded, and says so with the figures.
+  And the delay can always be set by hand.
+- **Not worse than untouched**: left to itself the analysis keeps a microphone
+  as recorded when lining it up would cost more than it brings, a polarity is
+  only turned over on clear evidence, and a phase turn is only offered when it
+  adds something.
 - **Its own instrument**: only the moments and frequencies where a spot is
   louder than usual against the main array are analysed, so spill from the
   other players is left out.
@@ -73,7 +86,11 @@ One instance per track, one shared window with four views.
   delays (click one to use it instead of the automatic choice) and the phase by
   frequency before and after the phase turn and the correction.
 - **Check**: while the music plays, the stereo bus as recorded against the bus
-  with the corrections, by frequency, with a plain verdict. "Refine phase on
+  with the corrections, by frequency, with a plain verdict on both counts:
+  fuller or thinner, more even or less. Below it, how the microphones add up
+  (the sum against its parts taken one by one): on the line they add like
+  strangers, above they pile up, below they cancel. The worst bumps and dips
+  are numbered, with the two microphones behind each. "Refine phase on
   the sum" nudges each phase-corrected microphone towards everything else;
   "Match level" makes the comparison with Bypass all equally loud.
 - **Pan**: an ordinary pan slider for a mono mic on a stereo output, preset from

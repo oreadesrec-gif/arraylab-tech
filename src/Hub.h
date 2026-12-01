@@ -243,6 +243,17 @@ struct CheckData
     double correlationBefore = 0.0, correlationAfter = 0.0;
     int refinePass = 0, refinePasses = 0;            // progress of "refine on the sum"
     bool refined = false;                            // some microphone carries a refinement
+
+    // How the microphones add up: the sum against its parts taken one by one, by frequency.
+    // 0 dB: they add like strangers. Above: they pile up. Below: they cancel. Up to `addTop`.
+    static constexpr double addTop = 8000.0;
+    bool hasAdd = false;
+    float addBefore[numBands] {}, addAfter[numBands] {};
+    double evenBefore = 0.0, evenAfter = 0.0;        // the bumps and dips of those curves, in dB (80 Hz to 8 kHz)
+    static constexpr int maxIssues = 4;
+    struct Issue { double hz = 0.0, db = 0.0; int slotA = -1, slotB = -1; }; // db: how far it stands out from its surroundings
+    int numIssues = 0;                               // the worst of them in the sum as it is heard now...
+    Issue issues[maxIssues];                         // ...and the two microphones that make each
 };
 
 /** The correlation behind one measurement, for the Detail view. */
@@ -504,6 +515,10 @@ private:
     std::vector<std::complex<float>> busBefore[2], busAfter[2], busMain[2], busFocusBefore[2], busFocusAfter[2];
     std::vector<std::vector<std::complex<float>>> micBus[2];
     double bandBefore[CheckData::numBands] {}, bandAfter[CheckData::numBands] {};
+    double ownBefore[CheckData::numBands] {}, ownAfter[CheckData::numBands] {};   // the parts taken one by one
+    std::vector<std::vector<std::complex<float>>> partBefore[2], partAfter[2];    // each microphone on each bus, up to addTop
+    struct PairSum { int a = -1, b = -1; double before[CheckData::numBands] {}, after[CheckData::numBands] {}; };
+    std::vector<PairSum> pairSums;                                                 // what each two microphones do together
     double corrState[5] {};
     juce::int64 checkPos = -1;
     int checkedFocus = -2;

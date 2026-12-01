@@ -281,6 +281,29 @@ int main()
     check (all.valid && all.gainLow > 1.0 && all.gainAll > 0.3, "check: aligned microphones add up fuller");
     check (one.valid && one.hasCorrelation && one.correlationAfter > one.correlationBefore + 0.3, "check: spot 1 correlates with the main array once aligned");
 
+    // How the microphones add up, and who is behind a bump or a dip.
+    {
+        std::printf ("  all mics: bumps and dips %.2f dB as recorded, %.2f dB with the corrections\n", all.evenBefore, all.evenAfter);
+        check (all.hasAdd && all.evenAfter < all.evenBefore, "check: lined up, the microphones add up more evenly than as recorded");
+        // Spot 1 pushed a millisecond out of line: a comb between it and the main pair.
+        const double lined = info (spot[0]).applied.delayLms;
+        edit (spot[0], [&] (MicState& m) { m.manualDelay = true; m.manualDelayMs = lined + 1.0; });
+        hub.setCheck (true, -1);
+        run (4.0);
+        const auto combed = hub.getCheck();
+        hub.setCheck (false, -1);
+        edit (spot[0], [] (MicState& m) { m.manualDelay = false; });
+        bool named = false;
+        for (int i = 0; i < combed.numIssues; ++i)
+        {
+            const auto& issue = combed.issues[i];
+            std::printf ("    %+.1f dB at %.0f Hz, between slots %d and %d\n", issue.db, issue.hz, issue.slotA, issue.slotB);
+            named |= issue.slotA == spot[0].slot() || issue.slotB == spot[0].slot(); // with the main pair, or with the pair on the same instrument
+        }
+        std::printf ("  spot 1 a millisecond out of line: bumps and dips %.2f dB (main pair is slot %d, spot 1 slot %d)\n", combed.evenAfter, mainPair.slot(), spot[0].slot());
+        check (combed.evenAfter > all.evenAfter + 0.15 && named, "check: a mic a millisecond out of line shows, and the two behind it are named");
+    }
+
     // Pan by hand, and its bypass.
     edit (spot[0], [] (MicState& m) { m.panFollowsPlan = false; m.pan = 1.0; });
     check (info (spot[0]).applied.gainL < 0.01f && info (spot[0]).applied.gainR > 0.99f, "pan by hand: hard right sends nothing left");

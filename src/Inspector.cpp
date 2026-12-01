@@ -58,7 +58,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     // Beside the strips and the sum check: what is being done to it, in a few lines.
     showIn = inMix | inCheck;
     header ("WHAT IS APPLIED", notMain);
-    summary = &help ({}, notMain, 100);
+    summary = &help ({}, notMain, 132);
     summary->setColour (juce::Label::textColourId, ui::text);
     summary->setFont (juce::FontOptions (13.0f));
     showIn = inMix | inCheck | inDetail;
@@ -130,7 +130,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     // Beside the Detail view: what was measured, and the finer settings.
     showIn = inDetail;
     header ("WHAT WAS MEASURED", notMain);
-    measured = &help ({}, notMain, 204);
+    measured = &help ({}, notMain, 222);
     measured->setColour (juce::Label::textColourId, ui::text);
     measureLock = &toggle (mic, notMain);
 
@@ -396,6 +396,8 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                                         + ",  lined up " + db (best.othersDb) + "\n" : juce::String())
                + (best.firstValid && std::abs (best.firstLag - best.lag) > 4.0
                       ? "An earlier arrival at the main array: " + juce::String (std::abs (1000.0 * best.firstLag / info->sampleRate), 2) + " ms (sum " + db (best.firstGainDb) + ")\n" : juce::String())
+               + "Bumps and dips of that sum: as recorded " + juce::String (best.asRecordedRippleDb, 1) + " dB, lined up " + juce::String (best.rippleDb, 1) + " dB"
+               + (best.behind.valid ? ", behind " + juce::String (best.behind.rippleDb, 1) + " dB" : juce::String()) + "\n"
                + (best.attacksHeard ? "Its note attacks reach the main array " + juce::String (std::abs (1000.0 * best.attacksLag / info->sampleRate), 2)
                                           + (best.attacksLag <= 0.0 ? " ms after they reach it.\n" : " ms before they reach it.\n")
                                     : juce::String ("Its note attacks are not clearly heard at the main array.\n"))
@@ -419,12 +421,17 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
             text = "Switched off on its strip: as recorded.";
         else
         {
-            text << "Delay:  " << (! m.delayOn ? juce::String ("bypassed") : ! a.linedUp ? juce::String ("none") : delayText + (a.manual ? "  (by hand)" : "  (auto)")) << "\n"
+            const auto treated = a.manual ? juce::String ("by hand")
+                               : juce::String (m.strategy == Strategy::automatic ? "automatic: " : "")
+                                     + (a.inUse == Strategy::behind ? "behind the main array" : a.inUse == Strategy::phaseOnly ? (a.advised ? "left where it was recorded" : "phase only") : "lined up");
+            text << "Treated:  " << treated << "\n"
+                 << "Delay:  " << (! m.delayOn ? juce::String ("bypassed") : ! a.linedUp && std::abs (a.delayLms) < 1.0e-6 ? juce::String ("none") : delayText) << "\n"
                  << "Polarity:  " << (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded") << "\n"
                  << "Phase turn:  " << (! m.rotationOn ? juce::String ("bypassed") : a.turnActive ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("none")) << "\n"
                  << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting") << "\n";
-            if (best.valid && best.measured)
-                text << "Sum with the main array:  " << db (best.asRecordedDb) << " as recorded,  " << db (best.gainDb) << " lined up";
+            if (best.valid && ! a.manual)
+                text << "Sum with the main array:  as recorded " << db (best.asRecordedDb) << " (bumps and dips " << juce::String (best.asRecordedRippleDb, 1) << " dB),  now "
+                     << db (a.useDb) << " (" << juce::String (a.useRippleDb, 1) << " dB)";
         }
         summary->setText (text.trimEnd(), juce::dontSendNotification);
     }

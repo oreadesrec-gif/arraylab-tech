@@ -21,8 +21,8 @@ public:
     struct Columns
     {
         static constexpr int name = 8, on = 142, gain = 184, delayIn = 250, delay = 280, minus = 382, plus = 406, automatic = 432,
-                             polarityIn = 486, flip = 516, rotationIn = 554, rotation = 584, measured = 664, byFreq = 714,
-                             steady = 768, solo = 846, lock = 892, end = 938;
+                             polarityIn = 496, flip = 526, rotationIn = 564, rotation = 594, measured = 674, byFreq = 724,
+                             steady = 778, solo = 856, lock = 902, end = 948;
     };
 
 private:

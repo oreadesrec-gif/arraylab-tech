@@ -214,7 +214,15 @@ void ArrayLabEditor::timerCallback()
     for (auto& m : mics) if (m.index == selected) { focusName = m.state.name; focusIsMain = isMain (m.state.role); }
     hub.setCheck (view == 2, checkView.focusOnSelected() && ! focusIsMain ? selected : -1);
     if (view == 2)
-        checkView.update (hub.getCheck(), focusIsMain ? "(select a spot on the Stage or Align view)" : focusName, anyPlaying, hub.bypassed(), hub.matchLevel());
+    {
+        // The two microphones behind each of the worst bumps and dips, by name.
+        const auto check = hub.getCheck();
+        juce::StringArray culprits;
+        const auto nameOf = [&] (int slot) { for (auto& m : mics) if (m.index == slot) return m.state.name; return juce::String(); };
+        for (int i = 0; i < check.numIssues; ++i)
+            culprits.add (check.issues[i].slotA >= 0 && check.issues[i].slotB >= 0 ? nameOf (check.issues[i].slotA) + " + " + nameOf (check.issues[i].slotB) : juce::String());
+        checkView.update (check, focusIsMain ? "(select a spot on the Stage or Align view)" : focusName, anyPlaying, hub.bypassed(), hub.matchLevel(), culprits);
+    }
 
     const MicInfo* shown = nullptr;
     for (auto& m : mics) if (m.index == selected) shown = &m;
@@ -267,7 +275,7 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 1.1 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.2 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
@@ -287,7 +295,11 @@ juce::String ArrayLabEditor::buildReport() const
         if (const auto& b = m.results.best; ! main (m) && b.valid)
             s << "\tbest " << juce::String (1000.0 * b.lag / m.sampleRate, 3) << "ms pol " << b.polarity << " sum asRecorded " << juce::String (b.asRecordedDb, 2)
               << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB turn " << juce::String (b.turnDeg, 0) << "deg@" << juce::String (b.turnPivotHz, 0) << "Hz " << juce::String (b.withTurnDb, 2) << " limit " << juce::String (b.limitDb, 2)
-              << (b.measured ? (b.coarse ? " ON-ATTACKS-EXACTLY" : b.onAttacks ? " ON-ATTACKS" : " ON-WAVEFORM") : " NO-ARRIVAL") << " flipped " << juce::String (b.flippedDb, 2) << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
+              << (b.measured ? (b.coarse ? " ON-ATTACKS-EXACTLY" : b.onAttacks ? " ON-ATTACKS" : " ON-WAVEFORM") : " NO-ARRIVAL") << " flipped " << juce::String (b.flippedDb, 2)
+              << " ripple asRecorded " << juce::String (b.asRecordedRippleDb, 2) << " linedUp " << juce::String (b.rippleDb, 2)
+              << " stay pol " << b.stay.polarity << " " << juce::String (b.stay.fullDb, 2) << "/" << juce::String (b.stay.rippleDb, 2)
+              << " behind " << juce::String (1000.0 * b.behind.lag / m.sampleRate, 2) << "ms pol " << b.behind.polarity << " " << juce::String (b.behind.fullDb, 2) << "/" << juce::String (b.behind.rippleDb, 2)
+              << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);
         if (! main (m) && m.results.numOptions > 0)
@@ -297,7 +309,7 @@ juce::String ArrayLabEditor::buildReport() const
             {
                 const auto& o = m.results.options[i];
                 s << " " << juce::String (1000.0 * o.lag / m.sampleRate, 2) << "ms:" << (o.polarity < 0 ? "inv:" : "") << juce::String (o.gainDb, 2) << "+" << juce::String (o.bonusDb, 2)
-                  << (o.pinned ? "a" : "w") << (o.coarse ? "!" : "");
+                  << "-" << juce::String (o.rippleDb, 2) << (o.kind == 1 ? "s" : o.kind == 2 ? "b" : o.kind == 3 ? "h" : o.pinned ? "a" : "w") << (o.coarse ? "!" : "");
             }
         }
         for (int r = 0; r < kNumRefs; ++r)
