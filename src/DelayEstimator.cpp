@@ -444,6 +444,64 @@ double DelayEstimator::sumGain (double sampleRate, double lag, int polarity, dou
     return count > 0 ? total / count : 0.0;
 }
 
+SumQuality sumQuality (const double* ratio)
+{
+    SumQuality q;
+    double smooth[kFineBands];
+    int count = 0;
+    double total = 0.0;
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        smooth[b] = -1000.0;
+        if (ratio[b] < 0.0) continue;
+        total += 10.0 * std::log10 (std::max (0.05, ratio[b]));
+        ++count;
+
+        // A quarter of an octave at a time: finer teeth than that are not heard as colour.
+        double sum = 0.0;
+        int used = 0;
+        for (int i = std::max (0, b - 1); i <= std::min (kFineBands - 1, b + 1); ++i)
+            if (ratio[i] >= 0.0) { sum += ratio[i]; ++used; }
+        smooth[b] = 10.0 * std::log10 (std::max (0.05, sum / used));
+    }
+    if (count == 0)
+        return q;
+    q.fullDb = total / count;
+
+    // What is left once the broad trend (an octave and a half) is taken out.
+    double squares = 0.0;
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        if (ratio[b] < 0.0) continue;
+        double trend = 0.0;
+        int used = 0;
+        for (int i = std::max (0, b - 9); i <= std::min (kFineBands - 1, b + 9); ++i)
+            if (ratio[i] >= 0.0) { trend += smooth[i]; ++used; }
+        const double d = smooth[b] - trend / used;
+        squares += d * d;
+    }
+    q.rippleDb = std::sqrt (squares / count);
+    return q;
+}
+
+SumQuality DelayEstimator::quality (double sampleRate, double lag, int polarity, double level, double lowHz, double highHz, const std::complex<double>* turn) const
+{
+    double ratio[kFineBands];
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        ratio[b] = -1.0;
+        const double f = bandFrequency (b);
+        std::complex<double> cross;
+        double xx, yy;
+        int bins;
+        if (numFrames == 0 || sxy.empty() || f < lowHz || f > highHz || ! band (b, sampleRate, lag, cross, xx, yy, bins))
+            continue;
+        const double shared = ((turn != nullptr ? cross * turn[b] : cross) * (double) polarity).real();
+        ratio[b] = std::max (0.0, 1.0 + 2.0 * level * shared / (xx + level * level * yy));
+    }
+    return sumQuality (ratio);
+}
+
 int DelayEstimator::gainCandidates (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& c, SearchRange range,
                                     Peak* found, int maxFound, double lowHz, double highHz, double level) const
 {

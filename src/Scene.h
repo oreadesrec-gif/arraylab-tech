@@ -18,6 +18,14 @@ enum class Role { spot = 0, mainL, mainR, mainC, mainPair, outrigger, ambience }
 enum class Pattern { omni = 0, wideCardioid, cardioid, superCardioid, hyperCardioid, figure8 };
 enum class ArrayType { ab = 0, ortf, nos, xy, blumlein, decca, custom };
 /** Which main microphone a spot is lined up with. */
+/** What is done with a microphone once its arrival is known.
+    automatic: line it up, unless the sum is clearly the poorer for it.
+    align:     delay it to where its sound reaches the main array.
+    behind:    a few milliseconds later than that: the main array leads, and the two no longer
+               comb in the mids and highs.
+    phaseOnly: no delay at all; only its polarity, and its phase turn if asked, are set. */
+enum class Strategy { automatic, align, behind, phaseOnly };
+
 enum class AlignTo { nearest = 0, left, centre, right, average, sum,
                      best,    // whatever makes the sum fullest
                      first }; // the first arrival at the main array, even if a later one is stronger

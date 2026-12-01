@@ -11,7 +11,7 @@ double wrapPhase (double p) { return p - 2.0 * kPi * std::round (p / (2.0 * kPi)
 /** The settings a snapshot (A, B, C) holds: how a microphone is lined up and panned. */
 void copyAlignment (const MicState& from, MicState& to)
 {
-    to.enabled = from.enabled; to.flip = from.flip; to.alignTo = from.alignTo;
+    to.enabled = from.enabled; to.flip = from.flip; to.alignTo = from.alignTo; to.strategy = from.strategy;
     to.delayOn = from.delayOn; to.polarityOn = from.polarityOn; to.phaseOn = from.phaseOn;
     to.offsetMs = from.offsetMs; to.phaseAmount = from.phaseAmount;
     to.manualDelay = from.manualDelay; to.manualDelayMs = from.manualDelayMs;
@@ -26,7 +26,7 @@ void copyAlignment (const MicState& from, MicState& to)
 void writeAlignment (juce::ValueTree& t, const MicState& m)
 {
     t.setProperty ("enabled", m.enabled, nullptr);    t.setProperty ("flip", m.flip, nullptr);
-    t.setProperty ("alignTo", (int) m.alignTo, nullptr);
+    t.setProperty ("alignTo", (int) m.alignTo, nullptr); t.setProperty ("strategy", (int) m.strategy, nullptr);
     t.setProperty ("delayOn", m.delayOn, nullptr);    t.setProperty ("polarityOn", m.polarityOn, nullptr);
     t.setProperty ("phaseOn", m.phaseOn, nullptr);    t.setProperty ("offsetMs", m.offsetMs, nullptr);
     t.setProperty ("phaseAmount", m.phaseAmount, nullptr); t.setProperty ("phaseRotation", m.phaseRotationDeg, nullptr);
@@ -48,6 +48,7 @@ void readAlignment (const juce::ValueTree& t, MicState& m)
 {
     m.enabled = t.getProperty ("enabled", m.enabled);  m.flip = t.getProperty ("flip", m.flip);
     m.alignTo = (AlignTo) juce::jlimit (0, 7, (int) t.getProperty ("alignTo", (int) m.alignTo));
+    m.strategy = (Strategy) juce::jlimit (0, 3, (int) t.getProperty ("strategy", (int) m.strategy));
     m.delayOn = t.getProperty ("delayOn", m.delayOn);  m.polarityOn = t.getProperty ("polarityOn", m.polarityOn);
     m.phaseOn = t.getProperty ("phaseOn", m.phaseOn);  m.offsetMs = t.getProperty ("offsetMs", m.offsetMs);
     m.phaseAmount = t.getProperty ("phaseAmount", m.phaseAmount); m.phaseRotationDeg = t.getProperty ("phaseRotation", m.phaseRotationDeg);
@@ -277,6 +278,9 @@ void Hub::setMic (int slot, const MicState& m)
     const auto uid = s.state.uid, partner = s.state.partner;
     if (! juce::approximatelyEqual (s.state.mixLevelDb, m.mixLevelDb))
         s.rereadRequested = true; // the gain of the sum depends on the level: read it again
+    // How a microphone is treated matters to its neighbours: the group decides again around it.
+    if (s.state.strategy != m.strategy || s.state.manualDelay != m.manualDelay || s.state.delayOn != m.delayOn || s.state.enabled != m.enabled)
+        s.rereadRequested = true;
     s.state = m;
     s.state.uid = uid;         // identity and link are not edited through here
     s.state.partner = partner;
@@ -319,6 +323,7 @@ void Hub::shareWithPartner (int slot)
     const auto& a = slots[(size_t) slot].state;
     auto& b = slots[(size_t) other].state;
     b.alignTo = a.alignTo;
+    b.strategy = a.strategy;
     b.delayOn = a.delayOn; b.polarityOn = a.polarityOn; b.phaseOn = a.phaseOn;
     b.offsetMs = a.offsetMs;
     b.manualDelay = a.manualDelay; b.manualDelayMs = a.manualDelayMs;
@@ -553,10 +558,40 @@ void Hub::recomputeOne (int slot)
             best.asRecordedDb = juce::jmax (best.asRecordedDb, pb.asRecordedDb);
         }
 
+        // A linked pair follows the microphone that speaks for it.
+        const Benefit& lead = partner >= 0 && ! leads ? slots[(size_t) partner].results.best : res.best;
+        Strategy use = Strategy::align;
+        bool byAnalysis = false;
         if ((m.alignTo == AlignTo::best || m.alignTo == AlignTo::first) && ! picked && best.valid)
         {
-            // On request, the first arrival at the main array rather than the strongest.
-            const double chosen = m.alignTo == AlignTo::first && res.best.firstValid && partner < 0 ? res.best.firstLag : best.lag;
+            // How it is treated: the user's choice, or, left to itself, the analysis's. It lines a
+            // microphone up unless the sum is clearly the poorer for it.
+            byAnalysis = true;
+            use = m.strategy == Strategy::automatic ? (lead.adviseStay ? Strategy::phaseOnly : Strategy::align) : m.strategy;
+            if ((use == Strategy::behind && ! lead.behind.valid) || (use == Strategy::phaseOnly && ! lead.stay.valid))
+                use = Strategy::align; // analysed before there was a choice
+
+            // Lined up: on request, the first arrival at the main array rather than the strongest.
+            double chosen = m.alignTo == AlignTo::first && res.best.firstValid && partner < 0 ? res.best.firstLag : best.lag;
+            int polarity = best.polarity;
+            a.useDb = best.gainDb;
+            a.useRippleDb = lead.rippleDb;
+            known = best.measured;
+            if (use == Strategy::behind)
+            {
+                chosen = lead.behind.lag; polarity = lead.behind.polarity;
+                a.useDb = lead.behind.fullDb; a.useRippleDb = lead.behind.rippleDb;
+                known = true;
+            }
+            else if (use == Strategy::phaseOnly)
+            {
+                chosen = 0.0; polarity = lead.stay.polarity;
+                a.useDb = lead.stay.fullDb; a.useRippleDb = lead.stay.rippleDb;
+                known = true;
+            }
+            a.inUse = use;
+            a.advised = m.strategy == Strategy::automatic;
+
             // For the phase curve, lean on the main microphone whose own measurement sits closest.
             ref = -1;
             for (int r = 0; r < 3; ++r)
@@ -565,12 +600,22 @@ void Hub::recomputeOne (int slot)
             if (ref >= 0)
             {
                 own[ref].shift = chosen - res.vs[ref].delaySamples;
-                e[ref].polarity = best.polarity;
+                e[ref].polarity = polarity;
             }
             base = -chosen;
-            known = best.measured;
+            const auto told = [] (double fullDb, double rippleDb)
+            {
+                return juce::String (fullDb >= 0.0 ? "+" : "") + juce::String (fullDb, 1) + " dB with bumps and dips of " + juce::String (rippleDb, 1) + " dB";
+            };
             const double driftMs = sr > 0.0 ? 1000.0 * res.stabilitySpread / sr : 0.0;
-            if (! best.measured)
+            if (use == Strategy::phaseOnly && a.advised)
+                a.note = "Left where it was recorded: lined up, its sum with the others would be the poorer (" + told (best.gainDb, lead.rippleDb) + ", against "
+                         + told (lead.stay.fullDb, lead.stay.rippleDb) + " as it is). Choose Align on its strip to line it up all the same.";
+            else if (use == Strategy::phaseOnly)
+                a.note = juce::String ("Not delayed: only its polarity and phase are set") + (polarity < 0 ? ". Its polarity is turned over: the lows add better that way." : ".");
+            else if (use == Strategy::behind)
+                a.note = "Placed " + juce::String (1000.0 * (best.lag - lead.behind.lag) / sr, 1) + " ms behind its arrival at the main array: the main array leads, and the two no longer comb in the mids and highs.";
+            else if (! best.measured)
                 a.note = "No clear arrival against the main array yet. Analyse a longer passage while this microphone's instrument plays, or set its delay by hand.";
             else if (best.onAttacks)
             {
@@ -635,9 +680,10 @@ void Hub::recomputeOne (int slot)
             // The session's "main leads by" applies to every mic lined up by the analysis; a delay set by hand is taken as it is.
             // The touch of delay a measured phase turn was found with goes in and out with that turn.
             const bool turning = m.rotationOn && std::abs (m.phaseRotationDeg) > 0.01;
-            const double offset = a.manual ? 0.0 : (m.offsetMs + scene.leadMs + (turning ? m.phaseTrimMs : 0.0)) * 0.001 * sr;
+            const bool still = ! a.manual && byAnalysis && use == Strategy::phaseOnly; // where it was recorded: no lead, no offset
+            const double offset = a.manual || still ? 0.0 : (m.offsetMs + scene.leadMs + (turning ? m.phaseTrimMs : 0.0)) * 0.001 * sr;
             dL = dR = base + offset;
-            if (! a.manual && fromMono && m.panOn && m.timeDifference && e[0].valid && e[0].reliable && e[2].valid && e[2].reliable)
+            if (! a.manual && use == Strategy::align && fromMono && m.panOn && m.timeDifference && e[0].valid && e[0].reliable && e[2].valid && e[2].reliable)
             {
                 dL = offset - e[0].delaySamples; // each side lined up on its own main microphone
                 dR = offset - e[2].delaySamples;
@@ -651,7 +697,7 @@ void Hub::recomputeOne (int slot)
                 a.note = "Arrives after the main array: every other track is delayed by " + juce::String (1000.0 * shift / sr, 2) + " ms so it can be lined up";
             dL = juce::jmax (-shift, dL);
             dR = juce::jmax (-shift, dR);
-            a.linedUp = true;
+            a.linedUp = ! still;
         }
 
         const bool measuredPolarity = ! a.manual || a.hasAuto; // by hand with nothing measured: no polarity to speak of
@@ -704,12 +750,15 @@ void Hub::recomputeOne (int slot)
             }
         }
         // The phase turn the analysis found to add most to the sum, for whoever wants it.
-        if (best.valid && best.measured && ! a.manual)
+        if (best.valid && ! a.manual && (byAnalysis ? known : best.measured))
         {
+            // ...for the way the microphone is treated: found with a touch of delay when it is
+            // lined up, without when its delay is not the analysis's to move.
             a.hasSuggestedRotation = true;
-            a.suggestedRotationDeg = res.best.turnDeg;
-            a.suggestedPivotHz = res.best.turnPivotHz;
-            a.suggestedTrimMs = -1000.0 * res.best.turnShift / sr;
+            const auto* alt = use == Strategy::phaseOnly ? &lead.stay : use == Strategy::behind ? &lead.behind : nullptr;
+            a.suggestedRotationDeg = alt != nullptr ? alt->turnDeg : lead.turnDeg;
+            a.suggestedPivotHz = alt != nullptr ? alt->turnPivotHz : lead.turnPivotHz;
+            a.suggestedTrimMs = alt != nullptr ? 0.0 : -1000.0 * lead.turnShift / sr;
         }
 
         // The phase turn: an all-pass stage in the signal path, with no latency of its own.
@@ -977,8 +1026,7 @@ void Hub::analyse()
             if (! s.active.load()) continue;
             if (clock < 0 && s.playing.load() && s.sampleRate.load() > 0.0) clock = i;
             if (! isMain (s.state.role) && ! s.state.measureLocked)
-                targets.push_back ({ i, refsForGroup (s.state.group), s.numIn.load() == 2 && ! s.state.monoSource, s.state.role,
-                                     juce::Decibels::decibelsToGain (s.state.mixLevelDb), s.state.group });
+                targets.push_back (targetFor (i));
         }
     }
     if (clock < 0)
@@ -1182,6 +1230,20 @@ void Hub::analyse()
             mostFrames = juce::jmax (mostFrames, e.frames());
     analysedTime = mostFrames * (frameSize / 2) / sr;
     ++changes;
+}
+
+/** What the analysis needs to know of a microphone: what it is measured against, and how the
+    user wants it treated. */
+Hub::Target Hub::targetFor (int slot) const
+{
+    const auto& s = slots[(size_t) slot];
+    const auto& m = s.state;
+    Target t { slot, refsForGroup (m.group), s.numIn.load() == 2 && ! m.monoSource, m.role, juce::Decibels::decibelsToGain (m.mixLevelDb), m.group };
+    t.strategy = m.strategy;
+    const double sr = s.sampleRate.load();
+    if (! m.enabled || ! m.delayOn)      { t.fixed = t.fixedPolarity = true; t.fixedLag = 0.0; }           // as recorded, whatever is measured
+    else if (m.manualDelay)              { t.fixed = true; t.fixedLag = -m.manualDelayMs * 0.001 * sr; }
+    return t;
 }
 
 /** Turns one microphone's accumulated spectra into delays, candidates and phase curves. */
@@ -1410,6 +1472,21 @@ double scoreWith (const std::vector<const DelayEstimator*>& judges, double sr, d
     return total / (double) judges.size();
 }
 
+SumQuality qualityWith (const std::vector<const DelayEstimator*>& judges, double sr, double level, double lag, int polarity)
+{
+    SumQuality q;
+    if (judges.empty()) return q;
+    for (auto* j : judges)
+    {
+        const auto one = j->quality (sr, lag, polarity, level);
+        q.fullDb += one.fullDb;
+        q.rippleDb += one.rippleDb;
+    }
+    q.fullDb /= (double) judges.size();
+    q.rippleDb /= (double) judges.size();
+    return q;
+}
+
 /** A microphone on its own: among the delays its arrival allows, the one with the most gain. A
     real polarity fault shows as a large difference; a small one is two neighbouring ripples of
     the same correlation, and flipping on that would do more harm than good. */
@@ -1432,6 +1509,7 @@ void chooseAlone (const std::vector<Candidate>& candidates, Benefit& best)
     best.gainDb = chosen->gainDb;
     best.coarse = chosen->coarse;
     best.onAttacks = chosen->pinned;
+    best.rippleDb = chosen->rippleDb;
 }
 }
 
@@ -1539,7 +1617,8 @@ void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* 
 
     const auto add = [&] (double lag, int polarity, bool coarse = false, bool lesser = false, bool arrival = false)
     {
-        const double gain = scoreWith (judges, sr, t.level, lag, polarity);
+        const auto quality = qualityWith (judges, sr, t.level, lag, polarity);
+        const double gain = quality.fullDb;
         const auto* w = windowOf (lag);
         if (w == nullptr || (! w->fine && ! coarse) || (lesser && ! w->clear))
             return gain; // scored for the display, not offered
@@ -1549,11 +1628,11 @@ void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* 
         for (auto& c : s.candidates)
             if (c.polarity == polarity && std::abs (c.lag - lag) < 2.0)
             {
-                if (gain > c.gainDb) { c.lag = lag; c.gainDb = gain; c.coarse = coarse; }
+                if (quality.score() > c.gainDb - c.rippleDb) { c.lag = lag; c.gainDb = gain; c.rippleDb = quality.rippleDb; c.coarse = coarse; }
                 c.bonusDb = juce::jmax (c.bonusDb, bonus);
                 return gain;
             }
-        s.candidates.push_back ({ lag, polarity, gain, coarse, w->pinned, bonus });
+        s.candidates.push_back ({ lag, polarity, gain, coarse, w->pinned, bonus, quality.rippleDb, 0 });
         return gain;
     };
 
@@ -1594,15 +1673,38 @@ void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* 
     if (s.candidates.size() > 10) s.candidates.resize (10);
 
     best.valid = true;
-    best.asRecordedDb = best.gainDb = scoreWith (judges, sr, t.level, 0.0, 1);
+    const auto asRecorded = qualityWith (judges, sr, t.level, 0.0, 1);
+    best.asRecordedDb = best.gainDb = asRecorded.fullDb;
+    best.asRecordedRippleDb = best.rippleDb = asRecorded.rippleDb;
     best.measured = ! s.candidates.empty();
     chooseAlone (s.candidates, best);
+    for (auto& c : s.candidates)
+        if (c.polarity == best.polarity && std::abs (c.lag - best.lag) < 1.0e-9) best.rippleDb = c.rippleDb;
+
+    // Behind the main array: 4 to 12 ms after its arrival there. Up in the mids and highs the two
+    // then no longer comb; in the lows, which they still share, some places suit better than others.
+    best.behind = {};
+    if (best.measured)
+    {
+        double most = -1.0e9;
+        for (double ms = 4.0; ms <= 12.0; ms += 0.25)
+        {
+            const double lag = best.lag - ms * 0.001 * sr;
+            if (lag < range.minLag) break;
+            for (int polarity : { 1, -1 })
+            {
+                const auto q = qualityWith (judges, sr, t.level, lag, polarity);
+                const double value = q.score() - (polarity < 0 ? Benefit::fixedPolarityMarginDb : 0.0);
+                if (value > most) { most = value; best.behind = { true, lag, polarity, q.fullDb, q.rippleDb }; }
+            }
+        }
+    }
     finishBenefit (t, sr, best, false);
 }
 
 /** For the delay retained: the one rotation that would add most, the ceiling a perfect phase
     correction would reach, and the first arrival if a later one was preferred. */
-void Hub::finishBenefit (const Target& t, double sr, Benefit& best, bool fitTurn) const
+void Hub::finishBenefit (const Target& t, double sr, Benefit& best, bool final) const
 {
     const auto judges = judgesFor (t);
     if (judges.empty())
@@ -1615,119 +1717,32 @@ void Hub::finishBenefit (const Target& t, double sr, Benefit& best, bool fitTurn
     best.limitDb = scoreWith (judges, sr, t.level, best.lag, best.polarity, 0.0, true);
     best.flippedDb = scoreWith (judges, sr, t.level, best.lag, -best.polarity);
 
-    // The phase stage that would add most, and the touch of delay that goes with it. A delay
-    // alone has already taken what a delay can: a stage only earns its place if the two are
-    // looked for together. Every setting (so many degrees at such a frequency) is tried with the
-    // delay moved up to half a millisecond either way. Positive degrees turn the lows and leave
-    // the highs. Only once the analysis is stopped: it is a long search.
+    // The phase stage that would add most, for each way of treating the microphone. Lined up, it
+    // is looked for together with the touch of delay that goes with it: a delay alone has already
+    // taken what a delay can. Only once the analysis is stopped: it is a long search.
     best.turnDeg = 0.0;
     best.turnPivotHz = 250.0;
     best.turnShift = 0.0;
     best.withTurnDb = best.gainDb;
-    if (fitTurn && best.measured)
+    for (auto* alt : { &best.stay, &best.behind })
     {
-        struct Setting { double degrees, pivot; std::complex<double> turn[kFineBands]; };
-        static thread_local std::vector<Setting> settings;
-        static thread_local double settingsRate = 0.0;
-        const auto fill = [&] (Setting& st)
+        alt->turnDeg = 0.0;
+        alt->turnPivotHz = 250.0;
+        alt->withTurnDb = alt->fullDb;
+    }
+    if (final)
+    {
+        if (best.measured)
         {
-            const auto stage = makePhaseTurn (st.degrees, st.pivot, sr);
-            for (int b = 0; b < kFineBands; ++b)
-                st.turn[b] = phaseTurnResponse (stage, bandFrequency (b), sr);
-        };
-        if (! juce::exactlyEqual (settingsRate, sr))
-        {
-            settings.clear();
-            for (const double pivot : { 90.0, 125.0, 180.0, 250.0, 355.0, 500.0, 710.0, 1000.0, 1400.0, 2000.0 })
-                for (double degrees = -170.0; degrees <= 170.0; degrees += 10.0)
-                    if (std::abs (degrees) > 1.0)
-                    {
-                        settings.push_back ({ degrees, pivot, {} });
-                        fill (settings.back());
-                    }
-            settingsRate = sr;
+            const auto fit = fitTurn (t, sr, best.lag, best.polarity, best.gainDb, true);
+            best.turnDeg = fit.degrees; best.turnPivotHz = fit.pivotHz; best.turnShift = fit.shift; best.withTurnDb = fit.gainDb;
         }
-
-        // What the sum gains, band by band, as one number per band to turn: a quick stand-in for
-        // the decibels, good enough to rank the settings by.
-        static thread_local std::vector<DelayEstimator::Bands> views;
-        views.resize (judges.size());
-        const auto weigh = [&] (double lag, std::complex<double>* shared)
-        {
-            for (size_t j = 0; j < judges.size(); ++j) judges[j]->bands (sr, lag, views[j]);
-            for (int b = 0; b < kFineBands; ++b)
+        for (auto* alt : { &best.stay, &best.behind })
+            if (alt->valid)
             {
-                shared[b] = {};
-                const double f = bandFrequency (b);
-                if (f < 63.0 || f > 4000.0) continue;
-                for (auto& v : views)
-                    if (v.valid[b])
-                        shared[b] += v.cross[b] * (2.0 * t.level * best.polarity / (v.xx[b] + t.level * t.level * v.yy[b]));
+                const auto fit = fitTurn (t, sr, alt->lag, alt->polarity, alt->fullDb, false);
+                alt->turnDeg = fit.degrees; alt->turnPivotHz = fit.pivotHz; alt->withTurnDb = fit.gainDb;
             }
-        };
-        const auto rank = [] (const std::complex<double>* shared, const std::complex<double>* turn)
-        {
-            double total = 0.0;
-            for (int b = 0; b < kFineBands; ++b) total += (shared[b] * turn[b]).real();
-            return total;
-        };
-        // The decibels themselves, for the setting retained (`views` must hold that lag).
-        const auto gainOf = [&] (const std::complex<double>* turn)
-        {
-            double total = 0.0;
-            int count = 0;
-            for (int b = 0; b < kFineBands; ++b)
-            {
-                const double f = bandFrequency (b);
-                if (f < 63.0 || f > 4000.0) continue;
-                for (auto& v : views)
-                    if (v.valid[b])
-                    {
-                        total += 10.0 * std::log10 (juce::jmax (0.05, 1.0 + 2.0 * t.level * (v.cross[b] * turn[b]).real() * best.polarity / (v.xx[b] + t.level * t.level * v.yy[b])));
-                        ++count;
-                    }
-            }
-            return count > 0 ? total / count : 0.0;
-        };
-
-        std::complex<double> shared[kFineBands];
-        const int step = juce::jmax (1, juce::roundToInt (sr / 24000.0)), reach = juce::roundToInt (0.0005 * sr / step);
-        double top = -1.0e30;
-        int topShift = 0;
-        const Setting* topSetting = nullptr;
-        for (int i = -reach; i <= reach; ++i)
-        {
-            weigh (best.lag + i * step, shared);
-            for (auto& st : settings)
-                if (const double score = rank (shared, st.turn); score > top) { top = score; topShift = i * step; topSetting = &st; }
-        }
-        if (topSetting != nullptr)
-        {
-            // To the degree and to the sample around the best found.
-            Setting fine { topSetting->degrees, topSetting->pivot, {} }, tried = fine;
-            fill (fine);
-            int fineShift = topShift;
-            for (int shift = topShift - step + 1; shift <= topShift + step - 1; ++shift)
-            {
-                weigh (best.lag + shift, shared);
-                for (double degrees = topSetting->degrees - 9.0; degrees <= topSetting->degrees + 9.0; degrees += 1.0)
-                {
-                    if (std::abs (degrees) < 0.5 || std::abs (degrees) > 180.0) continue;
-                    tried.degrees = degrees;
-                    fill (tried);
-                    if (const double score = rank (shared, tried.turn); score > top) { top = score; fine = tried; fineShift = shift; }
-                }
-            }
-            weigh (best.lag + fineShift, shared); // leaves `views` at that delay
-            const double gain = gainOf (fine.turn);
-            if (gain >= best.gainDb + 0.15) // less than that is not worth a filter
-            {
-                best.turnDeg = fine.degrees;
-                best.turnPivotHz = fine.pivot;
-                best.turnShift = fineShift;
-                best.withTurnDb = gain;
-            }
-        }
     }
 
     // The sound that reaches the main array first has the largest lag. It counts if it is not
@@ -1744,6 +1759,116 @@ void Hub::finishBenefit (const Target& t, double sr, Benefit& best, bool fitTurn
                 best.firstGainDb = c.gainDb;
             }
     if (! best.firstValid) { best.firstValid = true; best.firstLag = best.lag; best.firstGainDb = best.gainDb; }
+}
+
+/** The phase stage (so many degrees at such a frequency) that adds most to the sum of a microphone
+    and the main array, the microphone being moved by -lag. With `moveDelay`, the delay may move up
+    to half a millisecond either way with it. Nothing is returned that is not worth a filter. */
+Hub::TurnFit Hub::fitTurn (const Target& t, double sr, double lag, int polarity, double gainThere, bool moveDelay) const
+{
+    TurnFit fit { 0.0, 250.0, 0.0, gainThere };
+    const auto judges = judgesFor (t);
+    if (judges.empty())
+        return fit;
+
+    struct Setting { double degrees, pivot; std::complex<double> turn[kFineBands]; };
+    static thread_local std::vector<Setting> settings;
+    static thread_local double settingsRate = 0.0;
+    const auto fill = [&] (Setting& st)
+    {
+        const auto stage = makePhaseTurn (st.degrees, st.pivot, sr);
+        for (int b = 0; b < kFineBands; ++b)
+            st.turn[b] = phaseTurnResponse (stage, bandFrequency (b), sr);
+    };
+    if (! juce::exactlyEqual (settingsRate, sr))
+    {
+        settings.clear();
+        for (const double pivot : { 90.0, 125.0, 180.0, 250.0, 355.0, 500.0, 710.0, 1000.0, 1400.0, 2000.0 })
+            for (double degrees = -170.0; degrees <= 170.0; degrees += 10.0)
+                if (std::abs (degrees) > 1.0)
+                {
+                    settings.push_back ({ degrees, pivot, {} });
+                    fill (settings.back());
+                }
+        settingsRate = sr;
+    }
+
+    // What the sum gains, band by band, as one number per band to turn: a quick stand-in for
+    // the decibels, good enough to rank the settings by.
+    static thread_local std::vector<DelayEstimator::Bands> views;
+    views.resize (judges.size());
+    const auto weigh = [&] (double lag, std::complex<double>* shared)
+    {
+        for (size_t j = 0; j < judges.size(); ++j) judges[j]->bands (sr, lag, views[j]);
+        for (int b = 0; b < kFineBands; ++b)
+        {
+            shared[b] = {};
+            const double f = bandFrequency (b);
+            if (f < 63.0 || f > 4000.0) continue;
+            for (auto& v : views)
+                if (v.valid[b])
+                    shared[b] += v.cross[b] * (2.0 * t.level * polarity / (v.xx[b] + t.level * t.level * v.yy[b]));
+        }
+    };
+    const auto rank = [] (const std::complex<double>* shared, const std::complex<double>* turn)
+    {
+        double total = 0.0;
+        for (int b = 0; b < kFineBands; ++b) total += (shared[b] * turn[b]).real();
+        return total;
+    };
+    // The decibels themselves, for the setting retained (`views` must hold that lag).
+    const auto gainOf = [&] (const std::complex<double>* turn)
+    {
+        double total = 0.0;
+        int count = 0;
+        for (int b = 0; b < kFineBands; ++b)
+        {
+            const double f = bandFrequency (b);
+            if (f < 63.0 || f > 4000.0) continue;
+            for (auto& v : views)
+                if (v.valid[b])
+                {
+                    total += 10.0 * std::log10 (juce::jmax (0.05, 1.0 + 2.0 * t.level * (v.cross[b] * turn[b]).real() * polarity / (v.xx[b] + t.level * t.level * v.yy[b])));
+                    ++count;
+                }
+        }
+        return count > 0 ? total / count : 0.0;
+    };
+
+    std::complex<double> shared[kFineBands];
+    const int step = juce::jmax (1, juce::roundToInt (sr / 24000.0)), reach = moveDelay ? juce::roundToInt (0.0005 * sr / step) : 0;
+    double top = -1.0e30;
+    int topShift = 0;
+    const Setting* topSetting = nullptr;
+    for (int i = -reach; i <= reach; ++i)
+    {
+        weigh (lag + i * step, shared);
+        for (auto& st : settings)
+            if (const double score = rank (shared, st.turn); score > top) { top = score; topShift = i * step; topSetting = &st; }
+    }
+    if (topSetting != nullptr)
+    {
+        // To the degree and to the sample around the best found.
+        Setting fine { topSetting->degrees, topSetting->pivot, {} }, tried = fine;
+        fill (fine);
+        int fineShift = topShift;
+        for (int shift = moveDelay ? topShift - step + 1 : 0; shift <= (moveDelay ? topShift + step - 1 : 0); ++shift)
+        {
+            weigh (lag + shift, shared);
+            for (double degrees = topSetting->degrees - 9.0; degrees <= topSetting->degrees + 9.0; degrees += 1.0)
+            {
+                if (std::abs (degrees) < 0.5 || std::abs (degrees) > 180.0) continue;
+                tried.degrees = degrees;
+                fill (tried);
+                if (const double score = rank (shared, tried.turn); score > top) { top = score; fine = tried; fineShift = shift; }
+            }
+        }
+        weigh (lag + fineShift, shared); // leaves `views` at that delay
+        const double gain = gainOf (fine.turn);
+        if (gain >= gainThere + 0.15) // less than that is not worth a filter
+            fit = { fine.degrees, fine.pivot, (double) fineShift, gain };
+    }
+    return fit;
 }
 
 /** Which microphones are measured against each other: those of a same group, two to twelve of them. */
@@ -1790,28 +1915,56 @@ void Hub::jointSolve (double sr, bool final)
     if (fft == nullptr || sr <= 0.0)
         return;
 
-    struct Member { const Target* target; Candidate pick; std::vector<Candidate> options; Benefit benefit; };
+    struct Member { const Target* target; Candidate pick; std::vector<Candidate> options; Benefit benefit; std::vector<const DelayEstimator*> judges; };
+    const auto placed = [&] (const Member& m, double lag, int polarity, int kind, double handicap)
+    {
+        const auto q = qualityWith (m.judges, sr, m.target->level, lag, polarity);
+        return Candidate { lag, polarity, q.fullDb, false, false, -handicap, q.rippleDb, kind };
+    };
     std::vector<Member> members;
     for (auto& t : targets)
     {
         auto& s = slots[(size_t) t.slot];
         if (! s.active.load() || ! s.individual.valid) continue;
-        Member m { &t, { s.individual.lag, s.individual.polarity, s.individual.gainDb, s.individual.coarse, s.individual.onAttacks }, s.candidates, s.individual };
-        if (m.options.empty()) // no arrival to line up on: it stays where it is, and the others reckon with that
-            m.options.push_back ({ 0.0, 1, s.individual.asRecordedDb });
+        Member m { &t, {}, {}, s.individual, judgesFor (t) };
+        const bool measured = ! s.candidates.empty();
+
+        // What can be done with it depends on how the user wants it treated.
+        if (t.fixed) // set by hand, or switched off: the others reckon with where it is
+        {
+            m.options.push_back (placed (m, t.fixedLag, 1, 3, 0.0));
+            if (! t.fixedPolarity) m.options.push_back (placed (m, t.fixedLag, -1, 3, 0.0));
+        }
+        else if (t.strategy == Strategy::phaseOnly)
+            m.options = { placed (m, 0.0, 1, 1, 0.0), placed (m, 0.0, -1, 1, 0.0) };
+        else if (t.strategy == Strategy::behind && s.individual.behind.valid)
+            m.options = { placed (m, s.individual.behind.lag, s.individual.behind.polarity, 2, 0.0) };
+        else
+        {
+            m.options = s.candidates;
+            if (t.strategy == Strategy::automatic || ! measured)
+            {
+                // Where it was recorded is an option too. But lining up is what the arrival calls
+                // for: staying has to be clearly the better of the two.
+                const double handicap = measured ? Benefit::stayMarginDb : 0.0;
+                m.options.push_back (placed (m, 0.0, 1, 1, handicap));
+                if (measured) m.options.push_back (placed (m, 0.0, -1, 1, handicap));
+            }
+        }
+        m.pick = m.options.front();
         members.push_back (std::move (m));
     }
 
-    // Sum of two microphones of the group, a moved by -lagA and b by -lagB.
+    // Sum of two microphones of the group, a moved by -lagA and b by -lagB: how full, how even.
     const auto together = [&] (const Member& a, const Member& b, double relativeLag, int relativePolarity, double& total, int& count)
     {
         for (auto& link : links)
         {
             if (link->est.frames() == 0) continue;
             if (link->a == a.target->slot && link->b == b.target->slot)
-                { total += link->est.sumGain (sr, relativeLag, relativePolarity, 0.0, false, 63.0, 4000.0, a.target->level / b.target->level); ++count; }
+                { total += link->est.quality (sr, relativeLag, relativePolarity, a.target->level / b.target->level).score(); ++count; }
             else if (link->a == b.target->slot && link->b == a.target->slot)
-                { total += link->est.sumGain (sr, -relativeLag, relativePolarity, 0.0, false, 63.0, 4000.0, b.target->level / a.target->level); ++count; }
+                { total += link->est.quality (sr, -relativeLag, relativePolarity, b.target->level / a.target->level).score(); ++count; }
         }
     };
     const auto withOthers = [&] (size_t i, const Candidate& c, int* counted = nullptr)
@@ -1824,29 +1977,58 @@ void Hub::jointSolve (double sr, bool final)
         if (counted != nullptr) *counted = count;
         return count > 0 ? total / count : 0.0;
     };
+    // Turning a polarity over needs clear evidence where the delay is still to be chosen (a
+    // ripple of the correlation looks just like it); less where the delay is settled.
+    const auto worth = [&] (size_t i, const Candidate& c)
+    {
+        return c.score() + withOthers (i, c) - (c.polarity < 0 ? (c.kind == 0 ? Benefit::polarityMarginDb : Benefit::fixedPolarityMarginDb) : 0.0);
+    };
 
     for (int pass = 0; pass < 3; ++pass)
         for (size_t i = 0; i < members.size(); ++i)
         {
             double bestTotal = -1.0e9;
             for (auto& c : members[i].options)
-            {
-                const double total = c.score() + withOthers (i, c) - (c.polarity < 0 ? Benefit::polarityMarginDb : 0.0);
-                if (total > bestTotal) { bestTotal = total; members[i].pick = c; }
-            }
+                if (const double total = worth (i, c); total > bestTotal) { bestTotal = total; members[i].pick = c; }
         }
 
     for (size_t i = 0; i < members.size(); ++i)
     {
         auto& m = members[i];
         auto& b = m.benefit;
-        b.lag = m.pick.lag;
-        b.polarity = m.pick.polarity;
-        b.gainDb = m.pick.gainDb;
-        b.coarse = m.pick.coarse;
-        b.onAttacks = m.pick.pinned;
-        b.othersDb = withOthers (i, m.pick, &b.others);
+        auto& s = slots[(size_t) m.target->slot];
 
+        // Lined up: the choice itself if it is one, else the best of the delays its arrival
+        // allows with the others where they are. Kept whatever is in use, so that the user can
+        // ask for it.
+        Candidate aligned = m.pick;
+        bool haveAligned = m.pick.kind == 0 && ! s.candidates.empty();
+        if (! haveAligned)
+        {
+            double bestTotal = -1.0e9;
+            for (auto& c : s.candidates)
+                if (const double total = worth (i, c); total > bestTotal) { bestTotal = total; aligned = c; haveAligned = true; }
+        }
+        if (haveAligned)
+        {
+            b.lag = aligned.lag;
+            b.polarity = aligned.polarity;
+            b.gainDb = aligned.gainDb;
+            b.rippleDb = aligned.rippleDb;
+            b.coarse = aligned.coarse;
+            b.onAttacks = aligned.pinned;
+        }
+        b.adviseStay = b.measured && m.target->strategy == Strategy::automatic && ! m.target->fixed && m.pick.kind == 1;
+
+        // Where it was recorded, with the polarity that suits.
+        {
+            const auto plus = placed (m, 0.0, 1, 1, 0.0), minus = placed (m, 0.0, -1, 1, 0.0);
+            const auto& c = worth (i, minus) > worth (i, plus) ? minus : plus;
+            b.stay = { true, 0.0, m.target->fixedPolarity ? 1 : c.polarity, c.gainDb, c.rippleDb };
+            if (m.pick.kind == 1) b.stay.polarity = m.pick.polarity; // what the group settled on
+        }
+
+        b.othersDb = withOthers (i, haveAligned ? aligned : m.pick, &b.others);
         // As recorded: nobody in the group moved.
         double total = 0.0;
         int count = 0;
@@ -1903,9 +2085,8 @@ void Hub::reread()
         Target t;
         {
             const juce::ScopedLock l (stateLock);
-            if (isMain (s.state.role)) continue;
-            t = { i, refsForGroup (s.state.group), s.numIn.load() == 2 && ! s.state.monoSource, s.state.role,
-                  juce::Decibels::decibelsToGain (s.state.mixLevelDb), s.state.group };
+            if (isMain (s.state.role) || s.state.measureLocked) continue;
+            t = targetFor (i);
         }
         s.readFrames = -1;
         readout (t, lastRate);
@@ -2278,6 +2459,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
     mic.setProperty ("angle", m.angleDeg, nullptr);   mic.setProperty ("sourceDistance", m.sourceDistance, nullptr);
     mic.setProperty ("manualPosition", m.manualPosition, nullptr);
     mic.setProperty ("alignTo", (int) m.alignTo, nullptr);
+    mic.setProperty ("strategy", (int) m.strategy, nullptr);
     mic.setProperty ("decision", 1, nullptr);
     mic.setProperty ("delayOn", m.delayOn, nullptr);  mic.setProperty ("polarityOn", m.polarityOn, nullptr);
     mic.setProperty ("phaseOn", m.phaseOn, nullptr);  mic.setProperty ("offsetMs", m.offsetMs, nullptr);
@@ -2338,6 +2520,12 @@ juce::ValueTree Hub::saveInstance (int slot) const
                                    (float) b.attacksLag, (float) b.attacksScore, (float) b.turnDeg, (float) b.turnPivotHz, (float) b.withTurnDb, (float) b.turnShift,
                                    b.onAttacks ? 1.0f : 0.0f, (float) b.flippedDb };
         res.setProperty ("best", pack (values, 25), nullptr);
+        const float alts[18] = { (float) b.rippleDb, (float) b.asRecordedRippleDb, b.adviseStay ? 1.0f : 0.0f,
+                                 b.stay.valid ? 1.0f : 0.0f, (float) b.stay.polarity, (float) b.stay.fullDb, (float) b.stay.rippleDb,
+                                 (float) b.stay.turnDeg, (float) b.stay.turnPivotHz, (float) b.stay.withTurnDb,
+                                 b.behind.valid ? 1.0f : 0.0f, (float) b.behind.lag, (float) b.behind.polarity, (float) b.behind.fullDb, (float) b.behind.rippleDb,
+                                 (float) b.behind.turnDeg, (float) b.behind.turnPivotHz, (float) b.behind.withTurnDb };
+        res.setProperty ("alts", pack (alts, 18), nullptr);
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -2392,6 +2580,8 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         // Sessions saved before the reference could be chosen lined spots up on the L/R average.
         // Sessions saved before the choice was made on the sum itself move to it.
         m.alignTo = mic.hasProperty ("decision") ? (AlignTo) juce::jlimit (0, 7, (int) mic.getProperty ("alignTo", (int) AlignTo::best)) : AlignTo::best;
+        // Sessions saved before there was a choice lined every measured microphone up: they keep doing so.
+        m.strategy = (Strategy) juce::jlimit (0, 3, (int) mic.getProperty ("strategy", (int) Strategy::align));
         m.delayOn = mic.getProperty ("delayOn", true);   m.polarityOn = mic.getProperty ("polarityOn", true);
         m.phaseOn = mic.getProperty ("phaseOn", false);  m.offsetMs = mic.getProperty ("offsetMs", 0.0);
         m.phaseAmount = mic.getProperty ("phaseAmount", 1.0); m.phaseRotationDeg = mic.getProperty ("phaseRotation", 0.0);
@@ -2481,6 +2671,14 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
             r.best.attacksLag = v[17]; r.best.attacksScore = v[18];
             r.best.turnDeg = v[19]; r.best.turnPivotHz = v[20]; r.best.withTurnDb = v[21]; r.best.turnShift = v[22];
             r.best.onAttacks = v[23] > 0.5f; r.best.flippedDb = v[24];
+            if (res.hasProperty ("alts"))
+            {
+                float w[18];
+                unpack (res.getProperty ("alts").toString(), w, 18);
+                r.best.rippleDb = w[0]; r.best.asRecordedRippleDb = w[1]; r.best.adviseStay = w[2] > 0.5f;
+                r.best.stay = { w[3] > 0.5f, 0.0, w[4] < 0.0f ? -1 : 1, w[5], w[6], w[7], w[8] > 0.0f ? w[8] : 250.0, w[9] };
+                r.best.behind = { w[10] > 0.5f, w[11], w[12] < 0.0f ? -1 : 1, w[13], w[14], w[15], w[16] > 0.0f ? w[16] : 250.0, w[17] };
+            }
             // Sessions of earlier versions lined a microphone up only when it was worth it and its
             // delay held through the passage: they keep sounding as they did until analysed again.
             if (juce::StringArray::fromTokens (stored, " ", "").size() < 15)

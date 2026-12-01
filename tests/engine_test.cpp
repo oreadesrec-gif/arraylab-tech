@@ -492,6 +492,25 @@ static bool attacksCase (const Fft& fft)
                    ms (a.found[0].lag), a.found[0].score, a.found[0].height, b.count > 0 ? b.found[0].score : 0.0, ms (alone.delaySamples), alone.snr, ms (guided.delaySamples), guided.snr);
 }
 
+// Full is not all: a sum that piles up here and cancels there is coloured. Two microphones on the
+// same sound, lined up, add evenly; a millisecond apart they comb; many milliseconds apart the
+// teeth are too fine to hear above the lows; with nothing in common there is nothing to judge.
+static bool evenCase (const Fft& fft)
+{
+    const auto x = programme (kFrame * 24, 51);
+    const auto other = programme (kFrame * 24, 52);
+    DelayEstimator same, strangers;
+    feed (same, fft, x, delayed (x, 300.0));
+    feed (strangers, fft, x, other);
+    const auto lined = same.quality (kRate, 300.0, 1), comb = same.quality (kRate, 300.0 - 48.0, 1), far = same.quality (kRate, 0.0, 1),
+               flipped = same.quality (kRate, 300.0, -1), none = strangers.quality (kRate, 0.0, 1);
+    const bool ok = lined.fullDb > 2.9 && lined.rippleDb < 0.1 && comb.rippleDb > 2.0 && comb.score() < lined.score() - 2.0
+                    && far.rippleDb < comb.rippleDb && flipped.fullDb < -8.0 && std::abs (none.fullDb) < 0.2 && none.rippleDb < 0.3
+                    && std::abs (lined.fullDb - same.sumGain (kRate, 300.0, 1)) < 1.0e-9;
+    return report ("full and even, the yardstick", ok, "lined up %+.2f dB, bumps and dips %.2f; 1 ms apart %+.2f, %.2f; 6 ms apart %+.2f, %.2f; inverted %+.1f; unrelated %+.2f, %.2f",
+                   lined.fullDb, lined.rippleDb, comb.fullDb, comb.rippleDb, far.fullDb, far.rippleDb, flipped.fullDb, none.fullDb, none.rippleDb);
+}
+
 // The phase stage: exact to the degree at its pivot, level untouched, lows or highs left alone.
 static bool turnCase()
 {
@@ -544,6 +563,7 @@ int main()
     ok &= zoneCase (fft);
     ok &= fractionCase();
     ok &= geometryCase();
+    ok &= evenCase (fft);
     ok &= attacksCase (fft);
     ok &= turnCase();
     return ok ? 0 : 1;

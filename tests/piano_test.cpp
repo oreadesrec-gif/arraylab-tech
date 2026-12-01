@@ -182,12 +182,17 @@ int main (int argc, char** argv)
         show (closePair); show (tail);
         // Where the attacks are sure of the arrival the delay stays by it; where they are only
         // likely, a waveform peak close by may still have the last word.
+        // (At either microphone of the main pair: the one nearest the delay in use.)
         const auto sureArrival = [&] (const MicInfo& m, double& ms)
         {
-            double height = 0.0;
+            bool any = false;
             for (auto& a : m.results.attacks)
-                if (a.sure() && a.found[0].height > height) { height = a.found[0].height; ms = -1000.0 * a.found[0].lag / sr; }
-            return height > 0.0;
+                if (const double here = -1000.0 * a.found[0].lag / sr; a.sure() && (! any || std::abs (here - m.applied.delayLms) < std::abs (ms - m.applied.delayLms)))
+                {
+                    ms = here;
+                    any = true;
+                }
+            return any;
         };
         {
             const auto m = info (closePair);

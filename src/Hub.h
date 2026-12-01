@@ -30,6 +30,7 @@ struct MicState
     bool flip = false;                  // polarity turned over by hand, on top of what the analysis decides
     double mixLevelDb = 0.0;            // this microphone's level in the mix against the main array
     AlignTo alignTo = AlignTo::best;
+    Strategy strategy = Strategy::automatic;
     bool delayOn = true, polarityOn = true, phaseOn = false;
     double offsetMs = 0.0;              // added after alignment (sessions of earlier versions; no longer offered)
     bool manualDelay = false;           // the delay is set by hand: the analysis no longer decides it
@@ -98,6 +99,29 @@ struct Benefit
     bool attacksHeard = false;      // the note attacks were found at the main array...
     double attacksLag = 0.0, attacksScore = 0.0; // ...there (samples), this far above chance
 
+    // Fullness is not all: how far the sum swings between piling up and cancelling from one part
+    // of the spectrum to the next (see SumQuality). As recorded, and at the delay retained.
+    double rippleDb = 0.0, asRecordedRippleDb = 0.0;
+
+    /** The other ways to treat this microphone, kept so that a change of strategy needs no new analysis. */
+    struct Alt
+    {
+        bool valid = false;
+        double lag = 0.0;
+        int polarity = 1;
+        double fullDb = 0.0, rippleDb = 0.0;
+        double turnDeg = 0.0, turnPivotHz = 250.0, withTurnDb = 0.0; // the phase stage that would add most there
+    };
+    Alt stay;       // where it was recorded: no delay, the polarity that suits
+    Alt behind;     // a few milliseconds after its arrival at the main array
+    bool adviseStay = false; // left to itself the analysis would not delay it: the sum is clearly the poorer for it
+
+    /** Lining up is what the arrival calls for: leaving a microphone where it was recorded has to
+        be this much better (full and even together) before the analysis prefers it. */
+    static constexpr double stayMarginDb = 0.5;
+    /** At a delay that is not in question, a polarity is judged on a smaller difference. */
+    static constexpr double fixedPolarityMarginDb = 0.3;
+
     // The phase stage that would add most, found together with the touch of delay that suits it:
     // so many degrees at such a frequency, the delay moved by so many samples.
     double turnDeg = 0.0, turnPivotHz = 250.0, turnShift = 0.0, withTurnDb = 0.0;
@@ -122,7 +146,9 @@ struct Candidate
     bool coarse = false;     // where the attacks arrive, for want of a waveform peak there
     bool pinned = false;     // within reach of an arrival of the attacks
     double bonusDb = 0.0;    // a little in favour of the arrival the evidence points to most, and of a real peak
-    double score() const noexcept { return gainDb + bonusDb; }
+    double rippleDb = 0.0;   // how uneven that sum is (see SumQuality)
+    int kind = 0;            // 0: lined up, 1: where it was recorded, 2: behind the main array, 3: set by hand or switched off
+    double score() const noexcept { return gainDb - rippleDb + bonusDb; }
 };
 
 /** What the analysis measured for one microphone, against main L, C, R and their sum. */
@@ -166,6 +192,9 @@ struct MicApplied
     bool isReference = false;
     bool linedUp = false;               // a delay or polarity from the analysis is really in use
     bool manual = false;                // the delay in use was set by hand
+    Strategy inUse = Strategy::align;   // what is done with it (never "automatic": what the analysis chose instead)
+    bool advised = false;               // ...and whether that was the analysis's own choice
+    double useDb = 0.0, useRippleDb = 0.0; // the sum with the main array as it is treated: how full, how uneven
     bool hasAuto = false;               // the analysis has a delay to offer...
     double autoDelayMs = 0.0;           // ...this one
     int ref = -1;                       // reference in use
@@ -402,7 +431,16 @@ private:
         int group = 0;
         int key (int r) const { return r == 3 ? 2 * maxSlots + group : slot[r] * 2 + channel[r]; }
     };
-    struct Target { int slot; RefSet refs; bool pair; Role role; double level; int group; };
+    struct Target
+    {
+        int slot; RefSet refs; bool pair; Role role; double level; int group;
+        Strategy strategy = Strategy::automatic;
+        bool fixed = false, fixedPolarity = false; // its delay is not the analysis's to choose (set by hand, or switched off)
+        double fixedLag = 0.0;
+    };
+    Target targetFor (int slot) const;                                // stateLock held
+    struct TurnFit { double degrees = 0.0, pivotHz = 250.0, shift = 0.0, gainDb = 0.0; };
+    TurnFit fitTurn (const Target&, double sampleRate, double lag, int polarity, double gainThere, bool moveDelay) const;
 
     /** Two microphones of a group measured against each other, to check that their delays agree. */
     struct PairLink { int a = -1, b = -1, channel = 0; DelayEstimator est; };

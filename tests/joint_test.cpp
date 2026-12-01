@@ -42,10 +42,28 @@ int main()
         PhaseTurnState state;
         for (float v : fourth) fourthAtMain.push_back (state.process (stage, v));
     }
+    // A fifth instrument, E. Its lows reach the main microphone when they reach its own (a room
+    // carries them, or a soundboard); its highs, which carry the attacks, reach it 5 ms later.
+    // Lined up on the attacks, the lows, which are what the two share most, are pulled apart.
+    std::vector<float> fifthLow ((size_t) total), fifthHigh ((size_t) total);
+    {
+        float lo[3] {}, hi[3] {};
+        const float kl = (float) (1.0 - std::exp (-2.0 * kPi * 350.0 / sr)), kh = (float) (1.0 - std::exp (-2.0 * kPi * 1500.0 / sr));
+        for (int i = 0; i < total; ++i)
+        {
+            const float w = g (rng), w2 = g (rng);
+            float v = w;
+            for (auto& st : lo) { st += kl * (v - st); v = st; }
+            fifthLow[(size_t) i] = 6.0f * v;
+            v = w2;
+            for (auto& st : hi) { st += kh * (v - st); v = st; }
+            fifthHigh[(size_t) i] = w2 - v;
+        }
+    }
     const auto at = [&] (const std::vector<float>& v, int i) { return i >= 0 ? v[(size_t) (i % total)] : 0.0f; };
 
     FakePlayHead head;
-    ArrayLabProcessor mainMic, a, b, c, d;
+    ArrayLabProcessor mainMic, a, b, c, d, e;
     auto& hub = mainMic.hub();
     const auto setUp = [&] (ArrayLabProcessor& p, const juce::String& name, Role role)
     {
@@ -62,7 +80,9 @@ int main()
     setUp (b, "B", Role::spot);
     setUp (c, "C", Role::spot);
     setUp (d, "D", Role::spot);
-    { auto m = hub.getMic (d.slot()); m.group = 1; hub.setMic (d.slot(), m); auto sc = hub.getScene(); sc.numGroups = 2; hub.setScene (sc); } // on its own: not weighed against the others
+    setUp (e, "E", Role::spot);
+    { auto m = hub.getMic (d.slot()); m.group = 1; hub.setMic (d.slot(), m); } // each on its own: not weighed against the others
+    { auto m = hub.getMic (e.slot()); m.group = 2; hub.setMic (e.slot(), m); auto sc = hub.getScene(); sc.numGroups = 3; hub.setScene (sc); }
     const auto info = [&] (ArrayLabProcessor& p)
     {
         for (auto& m : hub.snapshot()) if (m.index == p.slot()) return m;
@@ -82,11 +102,13 @@ int main()
                 for (int i = 0; i < block; ++i) buf.setSample (0, i, signal (cursor + i));
                 p.processBlock (buf, midi);
             };
-            feed (mainMic, [&] (int n) { return 0.2f * at (instrument, n - 500) + at (other, n) + 0.3f * at (third, n - 400) + 0.5f * at (third, n - 1100) + 0.8f * at (fourthAtMain, n - 300); });
+            feed (mainMic, [&] (int n) { return 0.2f * at (instrument, n - 500) + at (other, n) + 0.3f * at (third, n - 400) + 0.5f * at (third, n - 1100) + 0.8f * at (fourthAtMain, n - 300)
+                                               + 0.8f * (at (fifthLow, n) + at (fifthHigh, n - 240)); });
             feed (a, [&] (int n) { return at (instrument, n); });
             feed (b, [&] (int n) { return at (instrument, n - 10) + 0.5f * at (other, n - 50); });
             feed (c, [&] (int n) { return at (third, n); });
             feed (d, [&] (int n) { return at (fourth, n); });
+            feed (e, [&] (int n) { return at (fifthLow, n) + at (fifthHigh, n); });
             if ((cursor / block) % 2 == 0) juce::Thread::sleep (1);
         }
     };
@@ -147,5 +169,36 @@ int main()
         check (with.turnActive && std::abs (with.delayLms - (before + rd.applied.suggestedTrimMs)) < 1.0e-9 && ! info (d).applied.turnActive
                    && std::abs (info (d).applied.delayLms - before) < 1.0e-9, "D: the turn brings its touch of delay with it, and takes it away when bypassed");
     }
+    // E: full is not all, and a delay is not always the answer. Left to itself the analysis does
+    // not line it up, and says why; the user can still ask for any of the three ways.
+    {
+        const auto treat = [&] (Strategy how)
+        {
+            auto m = hub.getMic (e.slot());
+            m.strategy = how;
+            hub.setMic (e.slot(), m);
+            juce::Thread::sleep (700); // the group weighs it again
+            return info (e);
+        };
+        const auto alone = info (e);
+        const auto& best = alone.results.best;
+        std::printf ("  E: its attacks arrive %.2f ms before the main microphone. Lined up there: sum %+.2f dB, bumps and dips %.2f dB. Where it was recorded: %+.2f dB, %.2f dB.\n",
+                     -1000.0 * best.lag / sr, best.gainDb, best.rippleDb, best.stay.fullDb, best.stay.rippleDb);
+        std::printf ("     note: %s\n", alone.applied.note.toRawUTF8());
+        check (best.measured && std::abs (best.lag + 240.0) < 20.0 && best.adviseStay && alone.applied.inUse == Strategy::phaseOnly && alone.applied.advised
+                   && std::abs (alone.applied.delayLms) < 1.0e-9 && alone.applied.note.contains ("Left where it was recorded"),
+               "E: lined up, the sum would be the poorer; it is left where it was recorded, and says so");
+        const auto lined = treat (Strategy::align);
+        check (lined.applied.inUse == Strategy::align && ! lined.applied.advised && std::abs (lined.applied.delayLms - 5.0) < 0.45, "E: asked to line it up, it is delayed to its arrival");
+        const auto behind = treat (Strategy::behind);
+        std::printf ("     behind: %.2f ms (its arrival is 5 ms before the main microphone), sum %+.2f dB, bumps and dips %.2f dB\n", behind.applied.delayLms, behind.applied.useDb, behind.applied.useRippleDb);
+        check (behind.applied.inUse == Strategy::behind && behind.applied.delayLms > 5.0 + 3.5 && behind.applied.delayLms < 5.0 + 12.5, "E: placed behind, it comes 4 to 12 ms after its arrival");
+        const auto phase = treat (Strategy::phaseOnly);
+        check (phase.applied.inUse == Strategy::phaseOnly && std::abs (phase.applied.delayLms) < 1.0e-9 && phase.applied.polarity == 1, "E: phase only, it is not delayed");
+        const auto again = treat (Strategy::automatic);
+        check (again.applied.advised && std::abs (again.applied.delayLms) < 1.0e-9, "E: back to automatic, it is left as before");
+    }
+    // The others are still lined up: the choice is made microphone by microphone.
+    check (info (a).applied.inUse == Strategy::align && info (a).applied.linedUp && info (c).applied.linedUp, "the microphones a delay suits are lined up as before");
     return ok ? 0 : 1;
 }

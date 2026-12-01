@@ -68,6 +68,22 @@ struct ZoneDelays
 
 ZoneDelays zoneDelays (const PhaseCurve&);
 
+/** How two microphones add up, judged as the ear would. Fuller is better, but not at any price:
+    a sum that piles up in one band and cancels in the next is coloured, and that is heard long
+    before a fraction of a decibel of level is. `fullDb` is the gain of the sum over the two
+    taken apart, averaged over the 1/12 octaves; `rippleDb` is how far that gain swings from one
+    part of the spectrum to the next (the bumps and dips left once the broad trend is taken out,
+    read a quarter of an octave at a time, as closely spaced teeth of a comb are not heard). */
+struct SumQuality
+{
+    double fullDb = 0.0, rippleDb = 0.0;
+    /** The yardstick: as full as can be, and as even. */
+    double score() const noexcept { return fullDb - rippleDb; }
+};
+
+/** From the ratio, band by band, of the power of a sum to the power of its parts (below zero: no reading). */
+SumQuality sumQuality (const double* ratio);
+
 /** How far a phase value can be trusted (0..1), from the coherence it was read at
     and the number of independent averages behind it. */
 double phaseTrust (double coherence, double averages);
@@ -145,6 +161,11 @@ public:
         `level` is the microphone's gain in the mix against the reference (1 = as recorded). */
     double sumGain (double sampleRate, double lag, int polarity, double rotation = 0.0, bool limit = false,
                     double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
+
+    /** The same sum, judged for fullness and for evenness. `turn`, if given, holds for each 1/12
+        octave what a phase stage does to this microphone (unit vectors). */
+    SumQuality quality (double sampleRate, double lag, int polarity, double level = 1.0,
+                        double lowHz = 63.0, double highHz = 4000.0, const std::complex<double>* turn = nullptr) const;
 
     /** The delays most likely to make that sum fullest: peaks of the correlation weighted exactly as
         sumGain weighs the spectrum. The sign of their `value` is the polarity, its size how many times
