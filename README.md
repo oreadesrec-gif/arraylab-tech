@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.2
+## Status: 1.3
 
 One instance per track, one shared window with four views.
 
@@ -48,6 +48,13 @@ One instance per track, one shared window with four views.
   heard long before a fraction of a decibel of level. Every choice is judged on
   both: the gain of the sum, less its bumps and dips (read a quarter of an
   octave at a time: finer teeth of a comb are not heard as colour).
+- **Clarity**: when the microphones together make the instrument too thick.
+  The main array and the spots all carry the same lows and low mids, so the
+  sum holds them several times over. One control for the session, 0 to 100 %:
+  each microphone is lightened only where it repeats what the main array
+  already gives (five gentle bands from 125 Hz to 2 kHz, minimum phase, no
+  latency), by as much as the analysis found it to repeat. What it adds of
+  its own, attacks and presence, is left alone.
 - **Three ways to treat a microphone**, chosen on its strip (Treat):
   *Align*, delayed to where its sound reaches the main array; *Behind*, 4 to
   12 ms later, so that the main array leads and the two no longer comb in the

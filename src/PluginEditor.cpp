@@ -275,8 +275,8 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 1.2.1 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
-    s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms\n";
+    s << "ArrayLab 1.3 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
     {
@@ -299,6 +299,7 @@ juce::String ArrayLabEditor::buildReport() const
               << " ripple asRecorded " << juce::String (b.asRecordedRippleDb, 2) << " linedUp " << juce::String (b.rippleDb, 2)
               << " stay pol " << b.stay.polarity << " " << juce::String (b.stay.fullDb, 2) << "/" << juce::String (b.stay.rippleDb, 2)
               << " behind " << juce::String (1000.0 * b.behind.lag / m.sampleRate, 2) << "ms pol " << b.behind.polarity << " " << juce::String (b.behind.fullDb, 2) << "/" << juce::String (b.behind.rippleDb, 2)
+              << " repeats " << juce::String (b.repeats[0], 2) << "/" << juce::String (b.repeats[1], 2) << "/" << juce::String (b.repeats[2], 2) << "/" << juce::String (b.repeats[3], 2) << "/" << juce::String (b.repeats[4], 2)
               << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);

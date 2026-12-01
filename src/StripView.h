@@ -33,5 +33,7 @@ private:
     juce::OwnedArray<Row> rows;
     juce::Slider lead { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     juce::Label leadLabel { {}, "The main array leads every lined-up mic by" };
+    juce::Slider clarity { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    juce::Label clarityLabel { {}, "Clarity" };
     bool refreshing = false;
 };

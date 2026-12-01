@@ -838,6 +838,13 @@ void Hub::recomputeOne (int slot)
     s.live.phaseOn = phase;
     s.live.turnDeg = a.turnActive ? (float) m.phaseRotationDeg : 0.0f;
     s.live.turnPivotHz = (float) m.phasePivotHz;
+    // Clarity: lightened where it repeats the main array, as far as the session asks.
+    for (int c = 0; c < Clarity::numBands; ++c)
+    {
+        a.clarityDb[c] = ! isMain (m.role) && m.enabled ? (float) (-scene.clarity * Clarity::mostDb * res.best.repeats[c]) : 0.0f;
+        s.live.clarityDb[c] = a.clarityDb[c];
+        s.applied.clarityDb[c] = a.clarityDb[c];
+    }
     s.live.isMain = isMain (m.role);
 }
 
@@ -1724,6 +1731,24 @@ void Hub::finishBenefit (const Target& t, double sr, Benefit& best, bool final) 
     best.limitDb = scoreWith (judges, sr, t.level, best.lag, best.polarity, 0.0, true);
     best.flippedDb = scoreWith (judges, sr, t.level, best.lag, -best.polarity);
 
+    // How much of this microphone is the main array's own sound over again, register by register:
+    // the share of its power that goes hand in hand with the main array's, read an octave at a
+    // time around each of Clarity's bands. Near 1 in the lows of most rooms, near 0 in the highs.
+    {
+        static thread_local std::vector<DelayEstimator::Bands> shared;
+        shared.resize (judges.size());
+        for (size_t j = 0; j < judges.size(); ++j) judges[j]->bands (sr, best.lag, shared[j]);
+        for (int c = 0; c < Clarity::numBands; ++c)
+        {
+            const int middle = (int) std::lround (bandPosition (Clarity::centre[c]));
+            double cross = 0.0, xx = 0.0, yy = 0.0;
+            for (int b = juce::jmax (0, c == 0 ? middle - 12 : middle - 6); b <= juce::jmin (kFineBands - 1, middle + 6); ++b)
+                for (auto& v : shared)
+                    if (v.valid[b]) { cross += std::abs (v.cross[b]); xx += v.xx[b]; yy += v.yy[b]; }
+            best.repeats[c] = xx > 0.0 && yy > 0.0 ? (float) juce::jlimit (0.0, 1.0, cross * cross / (xx * yy)) : 0.0f;
+        }
+    }
+
     // The phase stage that would add most, for each way of treating the microphone. Lined up, it
     // is looked for together with the touch of delay that goes with it: a delay alone has already
     // taken what a delay can. Only once the analysis is stopped: it is a long search.
@@ -2186,6 +2211,8 @@ void Hub::check()
         float correction[kFineBands];
         PhaseTurn stage;
         Role role;
+        bool clear = false;
+        Clarity::Section sections[Clarity::numBands];
     };
     std::vector<Entry> entries;
     const int focus = refining ? -1 : checkFocus.load();
@@ -2215,6 +2242,11 @@ void Hub::check()
             e.bL = s.live.bypassGainL.load(); e.bR = s.live.bypassGainR.load();
             std::copy (std::begin (s.applied.correction), std::end (s.applied.correction), e.correction);
             e.stage = makePhaseTurn (s.live.turnDeg.load(), s.live.turnPivotHz.load(), s.sampleRate.load());
+            for (int c = 0; c < Clarity::numBands; ++c)
+            {
+                e.sections[c] = Clarity::section (c, s.live.clarityDb[c].load(), s.sampleRate.load());
+                e.clear |= std::abs (s.live.clarityDb[c].load()) >= 0.01f;
+            }
             entries.push_back (e);
         }
     }
@@ -2293,6 +2325,7 @@ void Hub::check()
                 const std::complex<double> xk (x[(size_t) k]);
                 auto shaped = e.phase && ! bypass ? xk * correctionResponse (e.correction, k * sr / n) : xk;
                 if (e.stage.active) shaped *= phaseTurnResponse (e.stage, k * sr / n, sr);
+                if (e.clear && ! bypass) shaped *= Clarity::response (e.sections, k * sr / n, sr);
                 for (int bus = 0; bus < 2; ++bus)
                 {
                     const auto before = std::complex<float> (xk * beforeGain[bus]);
@@ -2684,6 +2717,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
                                  b.behind.valid ? 1.0f : 0.0f, (float) b.behind.lag, (float) b.behind.polarity, (float) b.behind.fullDb, (float) b.behind.rippleDb,
                                  (float) b.behind.turnDeg, (float) b.behind.turnPivotHz, (float) b.behind.withTurnDb };
         res.setProperty ("alts", pack (alts, 18), nullptr);
+        res.setProperty ("repeats", pack (b.repeats, Clarity::numBands), nullptr);
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -2700,6 +2734,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
     sc.setProperty ("tempC", scene.tempC, nullptr);   sc.setProperty ("panLaw", scene.panLaw, nullptr);
     sc.setProperty ("precision", scene.precision, nullptr);
     sc.setProperty ("leadMs", scene.leadMs, nullptr); sc.setProperty ("snapshot", scene.snapshot, nullptr);
+    sc.setProperty ("clarity", scene.clarity, nullptr);
     sc.setProperty ("allowAdvance", scene.allowAdvance, nullptr);
     for (int g = 0; g < kMaxGroups; ++g)
     {
@@ -2830,6 +2865,7 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
             r.best.attacksLag = v[17]; r.best.attacksScore = v[18];
             r.best.turnDeg = v[19]; r.best.turnPivotHz = v[20]; r.best.withTurnDb = v[21]; r.best.turnShift = v[22];
             r.best.onAttacks = v[23] > 0.5f; r.best.flippedDb = v[24];
+            unpack (res.getProperty ("repeats").toString(), r.best.repeats, Clarity::numBands);
             if (res.hasProperty ("alts"))
             {
                 float w[18];
@@ -2863,6 +2899,7 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         scene.precision = juce::jlimit (0, 1, (int) sc.getProperty ("precision", 0));
         precisionMode = scene.precision;
         scene.leadMs = sc.getProperty ("leadMs", 0.0);
+        scene.clarity = juce::jlimit (0.0, 1.0, (double) sc.getProperty ("clarity", 0.0));
         scene.allowAdvance = sc.getProperty ("allowAdvance", true);
         scene.snapshot = juce::jlimit (0, 2, (int) sc.getProperty ("snapshot", 0));
         activeSnapshot = scene.snapshot;

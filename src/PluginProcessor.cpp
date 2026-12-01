@@ -129,6 +129,30 @@ void ArrayLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 
+    // Clarity: the microphone lightened where it repeats the main array. The cuts glide to
+    // where they are asked, a little each block.
+    {
+        bool any = false;
+        for (int b = 0; b < arraylab::Clarity::numBands; ++b)
+        {
+            const float wanted = bypass ? 0.0f : live.clarityDb[b].load();
+            if (std::abs (wanted - clarityNow[b]) > 0.001f)
+            {
+                clarityNow[b] += juce::jlimit (-0.5f, 0.5f, wanted - clarityNow[b]);
+                claritySections[b] = arraylab::Clarity::section (b, clarityNow[b], getSampleRate());
+            }
+            any |= std::abs (clarityNow[b]) >= 0.01f;
+        }
+        if (any)
+            for (int b = 0; b < arraylab::Clarity::numBands; ++b)
+                if (std::abs (clarityNow[b]) >= 0.01f)
+                {
+                    for (int i = 0; i < n; ++i) c0[i] = clarityState[b][0].process (claritySections[b], c0[i]);
+                    if (! fromMono && numIn > 1)
+                        for (int i = 0; i < n; ++i) c1[i] = clarityState[b][1].process (claritySections[b], c1[i]);
+                }
+    }
+
     for (int i = 0; i < n; ++i)
     {
         r0[(size_t) writePos] = c0[i];

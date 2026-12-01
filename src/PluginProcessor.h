@@ -188,6 +188,9 @@ private:
     DelayTap tap[2];
     juce::SmoothedValue<float> gain[2], cross[2];
     TurnStage turnStage;
+    arraylab::Clarity::Section claritySections[arraylab::Clarity::numBands];
+    arraylab::ClarityState clarityState[arraylab::Clarity::numBands][2];
+    float clarityNow[arraylab::Clarity::numBands] {};
     juce::dsp::Convolution phaseFilter { juce::dsp::Convolution::Latency { 0 } };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ArrayLabProcessor)

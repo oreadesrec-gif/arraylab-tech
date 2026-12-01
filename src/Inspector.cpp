@@ -58,7 +58,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     // Beside the strips and the sum check: what is being done to it, in a few lines.
     showIn = inMix | inCheck;
     header ("WHAT IS APPLIED", notMain);
-    summary = &help ({}, notMain, 132);
+    summary = &help ({}, notMain, 150);
     summary->setColour (juce::Label::textColourId, ui::text);
     summary->setFont (juce::FontOptions (13.0f));
     showIn = inMix | inCheck | inDetail;
@@ -429,6 +429,9 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                  << "Polarity:  " << (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded") << "\n"
                  << "Phase turn:  " << (! m.rotationOn ? juce::String ("bypassed") : a.turnActive ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("none")) << "\n"
                  << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting") << "\n";
+            if (a.clarityDb[0] < -0.05f || a.clarityDb[1] < -0.05f || a.clarityDb[2] < -0.05f)
+                text << "Clarity:  " << juce::String (a.clarityDb[0], 1) << " dB below 125 Hz,  " << juce::String (a.clarityDb[1], 1) << " at 250,  "
+                     << juce::String (a.clarityDb[2], 1) << " at 500,  " << juce::String (a.clarityDb[3], 1) << " at 1 k\n";
             if (best.valid && ! a.manual)
                 text << "Sum with the main array:  as recorded " << db (best.asRecordedDb) << " (bumps and dips " << juce::String (best.asRecordedRippleDb, 1) << " dB),  now "
                      << db (a.useDb) << " (" << juce::String (a.useRippleDb, 1) << " dB)";

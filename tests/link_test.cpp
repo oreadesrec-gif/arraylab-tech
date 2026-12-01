@@ -304,6 +304,23 @@ int main()
         check (combed.evenAfter > all.evenAfter + 0.15 && named, "check: a mic a millisecond out of line shows, and the two behind it are named");
     }
 
+    // Clarity: a microphone lightened where it repeats the main array, and only there, by what was measured.
+    {
+        const auto level = [&] { listen (2.0); double p = 0.0; for (float v : tail (outL[0])) p += (double) v * v; return 10.0 * std::log10 (p + 1.0e-20); };
+        const double plain = level();
+        { auto sc = hub.getScene(); sc.clarity = 1.0; hub.setScene (sc); }
+        const auto clear = info (spot[0]);
+        const double lighter = level();
+        { auto sc = hub.getScene(); sc.clarity = 0.0; hub.setScene (sc); }
+        const auto back = info (spot[0]);
+        std::printf ("  clarity: spot 1 repeats the main pair by %.2f / %.2f / %.2f / %.2f / %.2f (125 Hz to 2 kHz); cut %.1f dB at 250 Hz; its level %+.1f dB\n",
+                     clear.results.best.repeats[0], clear.results.best.repeats[1], clear.results.best.repeats[2], clear.results.best.repeats[3], clear.results.best.repeats[4],
+                     clear.applied.clarityDb[1], lighter - plain);
+        check (clear.results.best.repeats[1] > 0.1f && clear.applied.clarityDb[1] < -1.0f && clear.applied.clarityDb[1] > -12.01f && lighter < plain - 0.5
+                   && std::abs (back.applied.clarityDb[1]) < 1.0e-6f && std::abs (info (mainPair).applied.clarityDb[1]) < 1.0e-6f,
+               "clarity: the spot is lightened where it repeats the main pair; at 0 % nothing is done");
+    }
+
     // Pan by hand, and its bypass.
     edit (spot[0], [] (MicState& m) { m.panFollowsPlan = false; m.pan = 1.0; });
     check (info (spot[0]).applied.gainL < 0.01f && info (spot[0]).applied.gainR > 0.99f, "pan by hand: hard right sends nothing left");

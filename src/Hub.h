@@ -4,6 +4,7 @@
 #include "DelayEstimator.h"
 #include "Onset.h"
 #include "PhaseTurn.h"
+#include "Clarity.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -96,6 +97,7 @@ struct Benefit
     bool onAttacks = false;         // the delay is where the note attacks arrive, to within a few tenths of a millisecond
     bool coarse = false;            // ...and exactly there: the waveform shows no peak of its own at that moment
     double flippedDb = 0.0;         // the sum at that delay with the polarity turned over
+    float repeats[Clarity::numBands] {}; // how much of this microphone, in each register, is the main array's own sound over again (0..1)
     bool attacksHeard = false;      // the note attacks were found at the main array...
     double attacksLag = 0.0, attacksScore = 0.0; // ...there (samples), this far above chance
 
@@ -195,6 +197,7 @@ struct MicApplied
     Strategy inUse = Strategy::align;   // what is done with it (never "automatic": what the analysis chose instead)
     bool advised = false;               // ...and whether that was the analysis's own choice
     double useDb = 0.0, useRippleDb = 0.0; // the sum with the main array as it is treated: how full, how uneven
+    float clarityDb[Clarity::numBands] {}; // what Clarity takes off it, register by register (dB, zero or below)
     bool hasAuto = false;               // the analysis has a delay to offer...
     double autoDelayMs = 0.0;           // ...this one
     int ref = -1;                       // reference in use
@@ -274,6 +277,7 @@ struct Scene
     int panLaw = 0;     // 0: -3 dB, 1: -4.5 dB, 2: -6 dB
     int precision = 0;  // 0: live, no latency. 1: full-resolution phase, latency reported to the host
     double leadMs = 0.0; // every lined-up microphone arrives this long after the main array
+    double clarity = 0.0; // 0..1: how far each microphone is lightened where it repeats the main array
     bool allowAdvance = true; // a mic that arrives after the main array is lined up by delaying every other track
     int snapshot = 0;    // which of the three settings snapshots (A, B, C) is in use
     juce::int64 stamp = 0;
@@ -301,6 +305,7 @@ public:
         std::atomic<int> bypassDelay { 0 };                  // the session latency alone
         std::atomic<bool> phaseOn { false }, fromMono { false }, isMain { false };
         std::atomic<float> turnDeg { 0.0f }, turnPivotHz { 250.0f };       // the phase stage: off at 0 degrees
+        std::atomic<float> clarityDb[Clarity::numBands] {};                 // Clarity: cuts by register
     };
 
     using FirSink = std::function<void (const std::vector<float>&)>;

@@ -320,6 +320,25 @@ StripView::StripView (Hub& h) : hub (h)
         hub.setScene (sc);
     };
     addAndMakeVisible (lead);
+
+    // Clarity: each microphone lightened where it only repeats what the main array already gives.
+    clarityLabel.setColour (juce::Label::textColourId, ui::text);
+    clarityLabel.setFont (juce::FontOptions (13.5f));
+    addAndMakeVisible (clarityLabel);
+    clarity.setRange (0.0, 100.0, 1.0);
+    clarity.setTextValueSuffix (" %");
+    clarity.setColour (juce::Slider::trackColourId, ui::good.withAlpha (0.35f));
+    clarity.setColour (juce::Slider::backgroundColourId, ui::panel2);
+    clarity.setTooltip ("When the microphones together make the instrument too thick: each one is lightened only where it repeats what the main array already gives "
+                        "(mostly the lows and low mids), by what the analysis measured. What it adds of its own is left alone. 0 %: nothing is done.");
+    clarity.onValueChange = [this]
+    {
+        if (refreshing) return;
+        auto sc = hub.getScene();
+        sc.clarity = clarity.getValue() * 0.01;
+        hub.setScene (sc);
+    };
+    addAndMakeVisible (clarity);
 }
 
 StripView::~StripView() = default;
@@ -330,6 +349,8 @@ void StripView::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         if (! lead.isMouseButtonDown (true) && ! lead.hasKeyboardFocus (true))
             lead.setValue (scene.leadMs, juce::dontSendNotification);
+        if (! clarity.isMouseButtonDown (true) && ! clarity.hasKeyboardFocus (true))
+            clarity.setValue (scene.clarity * 100.0, juce::dontSendNotification);
     }
 
     juce::Array<MicInfo> shown;
@@ -352,8 +373,11 @@ void StripView::resized()
 {
     auto area = getLocalBounds().reduced (8, 6);
     auto top = area.removeFromTop (26);
-    leadLabel.setBounds (top.removeFromLeft (300));
-    lead.setBounds (top.removeFromLeft (120));
+    leadLabel.setBounds (top.removeFromLeft (290));
+    lead.setBounds (top.removeFromLeft (100));
+    top.removeFromLeft (24);
+    clarityLabel.setBounds (top.removeFromLeft (56));
+    clarity.setBounds (top.removeFromLeft (100));
     area.removeFromTop (8 + 22); // column titles are painted here
     viewport.setBounds (area);
     const int w = juce::jmax (Columns::end, area.getWidth() - viewport.getScrollBarThickness());
@@ -384,6 +408,6 @@ void StripView::paint (juce::Graphics& g)
     title (Columns::solo, 100, "Hear with main");
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Treat: Auto, Align, Behind, Phase only, or by hand (move the delay).  Each \"in\" bypasses one function.  Meas.: the phase turn found.",
-                getLocalBounds().reduced (8, 6).removeFromTop (26).withTrimmedLeft (440), juce::Justification::centredLeft, true);
+    g.drawText ("Clarity: lightens each mic where it repeats the main array.  Treat: Auto, Align, Behind, Phase only, or by hand.",
+                getLocalBounds().reduced (8, 6).removeFromTop (26).withTrimmedLeft (600), juce::Justification::centredLeft, true);
 }

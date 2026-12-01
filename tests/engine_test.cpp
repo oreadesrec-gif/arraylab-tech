@@ -4,6 +4,7 @@
 #include "Onset.h"
 #include "PhaseFir.h"
 #include "PhaseTurn.h"
+#include "Clarity.h"
 #include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
@@ -540,6 +541,21 @@ static bool turnCase()
                    atPivot, top, bottom, g1, lagging);
 }
 
+// Clarity's bands: the cut asked for where it is asked, nothing far from it.
+static bool clarityCase()
+{
+    const float cuts[Clarity::numBands] = { -6.0f, 0.0f, 0.0f, -4.0f, 0.0f };
+    const auto db = [&] (double hz) { return 20.0 * std::log10 (std::abs (Clarity::response (cuts, hz, kRate))); };
+    // Through the filter itself, as the audio goes.
+    const auto section = Clarity::section (0, -6.0, kRate);
+    ClarityState state;
+    double in = 0.0, out = 0.0;
+    for (int i = 0; i < 96000; ++i) { const float x = (float) std::sin (2.0 * kPi * 40.0 * i / kRate), y = state.process (section, x); if (i > 48000) { in += x * x; out += y * y; } }
+    const double heard = 10.0 * std::log10 (out / in);
+    const bool ok = std::abs (db (40.0) + 6.0) < 0.5 && std::abs (db (1000.0) + 4.0) < 0.6 && std::abs (db (8000.0)) < 0.3 && std::abs (db (350.0)) < 1.6 && std::abs (heard + 6.0) < 0.5;
+    return report ("clarity bands", ok, "%.1f dB at 40 Hz (%.1f through the filter), %.1f at 350 Hz, %.1f at 1 kHz, %.1f at 8 kHz", db (40.0), heard, db (350.0), db (1000.0), db (8000.0));
+}
+
 int main()
 {
     Fft fft (kFrame);
@@ -566,5 +582,6 @@ int main()
     ok &= evenCase (fft);
     ok &= attacksCase (fft);
     ok &= turnCase();
+    ok &= clarityCase();
     return ok ? 0 : 1;
 }
