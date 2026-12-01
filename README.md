@@ -3,30 +3,50 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 0.9
+## Status: 1.0
 
 One instance per track, one shared window with four views.
 
 - **Mix**: the working view, one line per microphone like the strips of a
-  console: what there is to gain, the delay (with one-sample nudges, also on
-  the left and right arrow keys), polarity, a phase turn in degrees, the
-  microphone's level in the mix, how well its delay holds through the passage,
-  solo with the main array, lock, and an on/off switch. Above the strips, one
-  setting makes the main array lead every lined-up microphone by a few
-  milliseconds. A, B and C hold three complete sets of settings to compare.
-
+  console: what lining up gains, the delay, polarity, a phase turn in degrees,
+  how the delay was found, solo with the main array, lock, and an on/off
+  switch. Each function has its own bypass. Above the strips, one setting makes
+  the main array lead every lined-up microphone by a few milliseconds. A, B and
+  C hold three complete sets of settings to compare.
+- **The delay is yours**: drag a delay, type a value, or nudge it one sample at
+  a time (buttons, or the left and right arrow keys) and it is set by hand,
+  whatever was measured. Auto returns to the analysis.
+- **The panel on the right** shows what the view beside it has a use for: a few
+  lines beside the strips, position and pan beside the plan, the measurement
+  and the finer settings beside the Detail view.
 - **Stage**: top view of the session. Main arrays (AB, ORTF, NOS, XY, Blumlein,
   Decca Tree or custom spacing, angle and pattern) and every microphone, with
   its polar pattern, an arrow for where it points, and its own colour.
 - **Analyze**: measures on the music itself, only while you ask for it. The
   result is kept, saved with the session, and never redone until you press
-  Reset analysis. Each microphone is measured against main L, C, R and their
-  sum; frames where its own instrument is not playing are left out; a spot is
-  only searched where it can physically be; and a result whose peak does not
-  stand clear of the floor is shown but not applied.
-- **Its own instrument**: a spot is lined up on the instrument it is there for.
-  Only the moments and frequencies where the spot is louder than usual against
-  the main array are analysed, so spill from the other players is left out.
+  Reset analysis.
+- **Where the sound arrives**: first from the note attacks. A room blurs the
+  waveform of a distant pair long before it blurs the moment a note starts, so
+  the attacks of each microphone are matched with those of the main array;
+  an arrival counts when the music confirms it again and again through the
+  passage, not on two notes that happen to coincide. Musicians playing
+  together is a slow swell and is left out; an acoustic arrival is a sharp
+  peak. Without attacks to go by (a sustained sound), a waveform match that
+  stands clear does the same job.
+- **The exact delay**: the waveform is then asked for it where the sound is
+  known to arrive, and nowhere else, to a fraction of a sample. A wide
+  instrument (a piano: every note has its own distance to every microphone)
+  shows as a gathering of peaks rather than one; among them the delay retained
+  is the one that makes the sum with the main array fullest between 63 Hz and
+  4 kHz. Where the room leaves the waveform nothing exact to say, the arrival
+  of the attacks is used, and polarity and phase are left alone.
+- **Always lined up**: a microphone whose arrival is measured is delayed. What
+  it gains, and how much its delay moves through the passage, are shown as
+  information; they no longer stop anything. One that could not be placed says
+  so and stays as recorded until analysed longer or set by hand.
+- **Its own instrument**: only the moments and frequencies where a spot is
+  louder than usual against the main array are analysed, so spill from the
+  other players is left out.
 - **The group decides**: the microphones of a group are also measured against
   each other, and delays are chosen for the group as a whole. Two microphones
   on the same instrument cannot settle on delays that contradict each other.
@@ -34,20 +54,21 @@ One instance per track, one shared window with four views.
   direct sound, both are shown, and a microphone can be lined up on either.
 - **Late microphones**: one that hears the source after the main array is lined
   up by delaying every other track by what it needs. A polarity is only turned
-  over on clear evidence, and a microphone whose delay wanders through the
-  passage is left as recorded.
-- **The yardstick**: for every candidate delay, how many dB fuller the sum of
-  the microphone and the main array gets, measured on the music between 63 Hz
-  and 4 kHz. By default the delay used is the one that gains most, and a
-  microphone with less than 0.2 dB to gain is left as recorded. The figure is
-  shown for each microphone and each candidate.
-- **Alignment**: delay to a fraction of a sample, polarity, and phase per
-  1/12 octave, each with its own bypass. You choose the reference (nearest
-  main mic, L, C, R, their average or their sum), how much of the phase is
-  corrected and over which frequency range.
+  over on clear evidence.
+- **Phase turn**: a phase stage as analogue desks have them, one all-pass
+  section and the polarity switch: no latency, nothing rings before a note.
+  So many degrees, exact at a pivot frequency; above zero the lows are turned
+  and the highs left alone, below zero the reverse. Once the analysis is
+  stopped it looks for the stage that adds most together with the touch of
+  delay that goes with it (a delay alone has already taken what a delay can),
+  and offers it: one click uses it, and its bypass takes both out again.
+- **Phase by frequency**: the measured phase per 1/12 octave, corrected with a
+  filter, as much of it and over the range you choose. Live (the filter works
+  inside the alignment delay, no latency) or Full resolution (every instance
+  reports the same latency to the host).
 - **Detail**: for the selected microphone, the correlation with its candidate
   delays (click one to use it instead of the automatic choice) and the phase by
-  frequency before and after correction, with how far each band is trusted.
+  frequency before and after the phase turn and the correction.
 - **Check**: while the music plays, the stereo bus as recorded against the bus
   with the corrections, by frequency, with a plain verdict. "Refine phase on
   the sum" nudges each phase-corrected microphone towards everything else;
@@ -55,12 +76,16 @@ One instance per track, one shared window with four views.
 - **Pan**: an ordinary pan slider for a mono mic on a stereo output, preset from
   the microphone's direction on the plan, with a bypass. On a mono output the
   suggested position is shown for the mixer's own panner.
-- **Precision**: Live (no latency) or Full resolution (a longer phase filter;
-  every instance reports the same latency to the host).
 - **Stereo spots** are pairs with their own spacing and angle, moved as one
   block and given one phase correction; two mono tracks can be linked as a pair
-  to the same effect. A pair can be panned (position and width). Phase can also
-  be turned by hand, to the degree. A measurement can be locked. **Groups**: up to eight, each with its own main array as reference.
+  to the same effect. A pair can be panned (position and width). A measurement
+  can be locked. **Groups**: up to eight, each with its own main array as
+  reference.
+
+The analysis is checked on simulated sessions (tests/): a piano in a hall up to
+9 dB louder than its direct sound at the main pair, close microphones and a
+pair three metres back; spill, reflections, a microphone that has nothing to
+do with the others. It has not been checked by the author on real takes.
 
 Not yet tried in Pyramix by the author: host behaviour (mono-to-stereo inserts,
 timeline reporting, latency changes) still needs confirming there.

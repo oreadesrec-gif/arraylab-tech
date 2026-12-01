@@ -50,6 +50,7 @@ void ArrayLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (int ch = 0; ch < 2; ++ch)
     {
         tap[ch].prepare ((int) (sampleRate * 0.02));
+        turnStage.prepare ((int) (sampleRate * 0.015));
         gain[ch].reset (sampleRate, 0.02);
         gain[ch].setCurrentAndTargetValue (1.0f);
         cross[ch].reset (sampleRate, 0.02);
@@ -114,6 +115,19 @@ void ArrayLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     auto* c1 = numOut > 1 ? buffer.getWritePointer (1) : nullptr;
     auto* r0 = ring[0].data();
     auto* r1 = ring[1].data();
+
+    // The phase turn: an all-pass stage, the same for both channels of a pair.
+    turnStage.setTarget (bypass ? arraylab::PhaseTurn {} : arraylab::makePhaseTurn (live.turnDeg.load(), live.turnPivotHz.load(), getSampleRate()));
+    if (! turnStage.idle())
+    {
+        const bool two = ! fromMono && numIn > 1;
+        for (int i = 0; i < n; ++i)
+        {
+            c0[i] = turnStage.process (0, c0[i]);
+            if (two) c1[i] = turnStage.process (1, c1[i]);
+            turnStage.advance();
+        }
+    }
 
     for (int i = 0; i < n; ++i)
     {

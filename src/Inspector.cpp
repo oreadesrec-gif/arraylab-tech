@@ -42,7 +42,10 @@ Inspector::Inspector (Hub& h) : hub (h)
     const auto sc = [this] { commitScene (false); };
     const auto deg = juce::String::fromUTF8 (" \xc2\xb0");
 
-    header ("1  WHAT IT IS");
+    //==========================================================================
+    // Always there: which microphone this is.
+    showIn = everywhere;
+    header ("MICROPHONE");
     name.onTextChange = mic;
     add ("Name", name, 24, always);
     swatches.onPick = [this] (int i) { if (slot >= 0) { auto m = hub.getMic (slot); m.colour = i; hub.setMic (slot, m); } };
@@ -50,15 +53,24 @@ Inspector::Inspector (Hub& h) : hub (h)
     role = &combo ("Role", ui::roleNames(), mic);
     roleHelp = &help ({}, always, 32);
     groupBox = &combo ("Group", {}, mic);
-    partnerBox = &combo ("Pair with", {}, [this]
-    {
-        if (refreshing || slot < 0) return;
-        const int i = partnerBox->getSelectedItemIndex();
-        hub.linkMics (slot, i > 0 && i - 1 < partnerSlots.size() ? partnerSlots[i - 1] : -1);
-    }, notMain);
-    help ("If this mic and another are the two halves of one pair on two tracks, link them: they then share one delay, one polarity and one phase correction.", notMain, 44);
 
-    header ("2  WHERE IT IS", notMain);
+    //==========================================================================
+    // Beside the strips and the sum check: what is being done to it, in a few lines.
+    showIn = inMix | inCheck;
+    header ("WHAT IS APPLIED", notMain);
+    summary = &help ({}, notMain, 100);
+    summary->setColour (juce::Label::textColourId, ui::text);
+    summary->setFont (juce::FontOptions (13.0f));
+    showIn = inMix | inCheck | inDetail;
+    note = &help ({}, notMain, 76);
+    note->setColour (juce::Label::textColourId, ui::warn);
+    showIn = inMix;
+    help ("Everything is set on the strips. Stage has the position and the pan, Detail the measurement and the finer settings.", notMain, 44);
+
+    //==========================================================================
+    // Beside the plan: where it is, and where it sits in the image.
+    showIn = inStage;
+    header ("WHERE IT IS", notMain);
     x = &slider ("Left / right", -60.0, 60.0, 0.05, " m", mic, notMain);
     y = &slider ("In front of array", -60.0, 60.0, 0.05, " m", mic, notMain);
     z = &slider ("Height", 0.0, 30.0, 0.05, " m", mic, notMain);
@@ -70,33 +82,15 @@ Inspector::Inspector (Hub& h) : hub (h)
     sourceDistance = &slider ("Mic to instrument", 0.0, 10.0, 0.05, " m", mic, notMain);
     placeButton.onClick = [this] { hub.placeFromAnalysis (slot); };
     add ("", placeButton, 24, notMain);
+    partnerBox = &combo ("Pair with", {}, [this]
+    {
+        if (refreshing || slot < 0) return;
+        const int i = partnerBox->getSelectedItemIndex();
+        hub.linkMics (slot, i > 0 && i - 1 < partnerSlots.size() ? partnerSlots[i - 1] : -1);
+    }, notMain);
+    help ("If this mic and another are the two halves of one pair on two tracks, link them: they then share one delay, one polarity and one phase correction.", notMain, 44);
 
-    header ("3  WHAT WAS MEASURED", notMain);
-    measured = &help ({}, notMain, 164);
-    measured->setColour (juce::Label::textColourId, ui::text);
-    measureLock = &toggle (mic, notMain);
-
-    header ("4  WHAT IS CORRECTED", notMain);
-    alignTo = &combo ("Line up with", { "Whatever makes the sum fullest", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
-    delayOn = &toggle (mic, notMain);
-    polarityOn = &toggle (mic, notMain);
-    phaseOn = &toggle (mic, notMain);
-    phaseAmount = &slider ("Phase: how much", 0.0, 100.0, 1.0, " %", mic, notMain);
-    phaseLow = &slider ("Phase: from", 20.0, 2000.0, 1.0, " Hz", mic, notMain);
-    phaseHigh = &slider ("Phase: up to", 200.0, 20000.0, 1.0, " Hz", mic, notMain);
-    phaseLow->setSkewFactorFromMidPoint (200.0);
-    phaseHigh->setSkewFactorFromMidPoint (2000.0);
-    rotationOn = &toggle (mic, notMain);
-    phaseRotation = &slider ("Phase: turn by hand", -180.0, 180.0, 1.0, deg, mic, notMain);
-    rotationButton.onClick = [this] { phaseRotation->setValue (suggestedRotation, juce::sendNotificationSync); };
-    add ("", rotationButton, 24, notMain);
-    help ("Turns the whole microphone's phase, to the degree; 180 is a polarity flip. It adds to Phase by frequency, so use one or the other. Type a value by double-clicking the slider.", notMain, 44);
-    offset = &slider ("Extra delay", -20.0, 60.0, 0.1, " ms", mic, notMain);
-    help ("Untick a box to bypass that correction. The Detail view shows the peak chosen and the phase before and after.", notMain);
-    note = &help ({}, notMain, 62);
-    note->setColour (juce::Label::textColourId, ui::warn);
-
-    header ("5  PAN", notMain);
+    header ("PAN", notMain);
     panStatus = &help ({}, notMain, 62);
     monoSource = &toggle (mic, stereoTrack);
     monoSource->setButtonText ("This stereo track carries one mic, on its left channel");
@@ -116,7 +110,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     timeDifference->setButtonText ("Line up left and right separately in time");
     help ("Left is timed on main L and right on main R, instead of both on one reference. Subtle; try it with a spaced main pair.", monoPan, 44);
 
-    arrayHeader = &header ("2  THE MAIN ARRAY", mainOnly);
+    arrayHeader = &header ("THE MAIN ARRAY", mainOnly);
     help ("The reference everything else is aligned to. It is never delayed or changed.", mainOnly);
     arrayType = &combo ("Type", ui::arrayNames(), [this] { commitScene (true); }, mainOnly);
     arrayPattern = &combo ("Polar pattern", ui::patternNames(), sc, mainOnly);
@@ -130,12 +124,60 @@ Inspector::Inspector (Hub& h) : hub (h)
     groupName.onTextChange = sc;
     add ("This group's name", groupName, 24, always);
     panLaw = &combo ("Pan law", { "-3 dB", "-4.5 dB", "-6 dB" }, sc);
+    temperature = &slider ("Air temperature", -10.0, 40.0, 0.5, juce::String::fromUTF8 (" \xc2\xb0""C"), sc);
+
+    //==========================================================================
+    // Beside the Detail view: what was measured, and the finer settings.
+    showIn = inDetail;
+    header ("WHAT WAS MEASURED", notMain);
+    measured = &help ({}, notMain, 204);
+    measured->setColour (juce::Label::textColourId, ui::text);
+    measureLock = &toggle (mic, notMain);
+
+    header ("DELAY AND POLARITY", notMain);
+    alignTo = &combo ("Line up with", { "Whatever makes the sum fullest", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
+    delayOn = &toggle (mic, notMain);
+    polarityOn = &toggle (mic, notMain);
+
+    header ("PHASE", notMain);
+    rotationOn = &toggle (mic, notMain);
+    phaseRotation = &slider ("Turn", -180.0, 180.0, 1.0, deg, mic, notMain);
+    phasePivot = &slider ("Read at", 40.0, 4000.0, 1.0, " Hz", mic, notMain);
+    phasePivot->setSkewFactorFromMidPoint (400.0);
+    rotationButton.onClick = [this]
+    {
+        if (slot < 0) return;
+        auto m = hub.getMic (slot);
+        m.phaseRotationDeg = suggestedRotation;
+        m.phasePivotHz = suggestedPivot;
+        m.rotationOn = true;
+        // The touch of delay it was found with: part of the turn, or folded into a delay set by hand.
+        if (m.manualDelay) { m.manualDelayMs += suggestedTrim - m.phaseTrimMs; m.phaseTrimMs = 0.0; }
+        else               m.phaseTrimMs = suggestedTrim;
+        hub.setMic (slot, m);
+    };
+    add ("", rotationButton, 24, notMain);
+    help ("A phase stage like those of analogue desks: an all-pass filter, with no latency and nothing ringing before a note. The turn is exact at the frequency above. "
+          "Above zero it turns the lows and leaves the highs; below zero, the reverse; 180 is the polarity switch.", notMain, 72);
+    phaseOn = &toggle (mic, notMain);
+    phaseAmount = &slider ("By frequency: how much", 0.0, 100.0, 1.0, " %", mic, notMain);
+    phaseLow = &slider ("By frequency: from", 20.0, 2000.0, 1.0, " Hz", mic, notMain);
+    phaseHigh = &slider ("By frequency: up to", 200.0, 20000.0, 1.0, " Hz", mic, notMain);
+    phaseLow->setSkewFactorFromMidPoint (200.0);
+    phaseHigh->setSkewFactorFromMidPoint (2000.0);
+    help ("Phase by frequency follows the measured curve band by band, with a filter that needs a little of the delay to work in. Use it or the turn, seldom both.", notMain, 44);
+
+    header ("IN THE MIX", notMain);
+    mixLevel = &slider ("Level against main", -30.0, 12.0, 0.5, " dB", mic, notMain);
+    help ("How loud this microphone will be against the main array. The analysis weighs what there is to gain by it; nothing is done to the audio.", notMain, 44);
+
+    header ("SESSION");
     allowAdvance = &toggle (sc);
     allowAdvance->setButtonText ("Line up mics that arrive after the main array");
     help ("Such a mic cannot be moved earlier, so every other track is moved later by the same amount (a few ms, not reported to the host).", always, 44);
-    precision = &combo ("Phase precision", { "Live: no latency", "Full resolution: adds latency" }, sc);
-    help ("Full resolution corrects the phase precisely down to the lowest notes. Every ArrayLab instance then reports the same latency (about 85 ms) to the host.", always, 44);
-    temperature = &slider ("Air temperature", -10.0, 40.0, 0.5, juce::String::fromUTF8 (" \xc2\xb0""C"), sc);
+    precision = &combo ("Phase by frequency", { "Live: no latency", "Full resolution: adds latency" }, sc);
+    help ("Full resolution corrects the phase by frequency precisely down to the lowest notes. Every ArrayLab instance then reports the same latency (about 85 ms) to the host.", always, 44);
+    showIn = everywhere;
 }
 
 void Inspector::add (const juce::String& labelText, juce::Component& control, int height, int need)
@@ -146,7 +188,7 @@ void Inspector::add (const juce::String& labelText, juce::Component& control, in
     owned.add (label);
     content.addChildComponent (label);
     content.addChildComponent (control);
-    rows.push_back ({ label, &control, height, need });
+    rows.push_back ({ label, &control, height, need, showIn });
 }
 
 juce::Label& Inspector::header (const juce::String& text, int need)
@@ -157,7 +199,7 @@ juce::Label& Inspector::header (const juce::String& text, int need)
     l->setJustificationType (juce::Justification::bottomLeft);
     owned.add (l);
     content.addChildComponent (l);
-    rows.push_back ({ nullptr, l, 30, need });
+    rows.push_back ({ nullptr, l, 30, need, showIn });
     return *l;
 }
 
@@ -170,7 +212,7 @@ juce::Label& Inspector::help (const juce::String& text, int need, int height)
     l->setMinimumHorizontalScale (1.0f);
     owned.add (l);
     content.addChildComponent (l);
-    rows.push_back ({ nullptr, l, height, need });
+    rows.push_back ({ nullptr, l, height, need, showIn });
     return *l;
 }
 
@@ -231,7 +273,8 @@ void Inspector::layout()
     int top = 0;
     for (auto& r : rows)
     {
-        const bool show = context >= 0 && (r.need & ~context) == 0;
+        // The note takes no room while there is nothing to say.
+        const bool show = context >= 0 && (r.need & ~context) == 0 && (r.views & (1 << view)) != 0 && ! (r.control == note && note->getText().isEmpty());
         r.control->setVisible (show);
         if (r.label != nullptr) r.label->setVisible (show);
         if (! show) continue;
@@ -246,6 +289,15 @@ void Inspector::layout()
         top += r.height + 4;
     }
     content.setSize (juce::jmax (10, w), top + 10);
+}
+
+void Inspector::setView (int which)
+{
+    which = juce::jlimit (0, 3, which);
+    if (which == view) return;
+    view = which;
+    viewport.setViewPosition (0, 0);
+    layout();
 }
 
 void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, int selectedSlot)
@@ -338,38 +390,73 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
         const auto db = [] (double v) { if (std::abs (v) < 0.05) v = 0.0; return juce::String (v >= 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
         meas = "Sum with the main array, 63 Hz to 4 kHz:\n"
                "  as recorded " + db (best.asRecordedDb) + ",  lined up " + db (best.gainDb) + "\n"
-               "  with a " + juce::String (juce::roundToInt (best.rotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0") + " rotation " + db (best.withRotationDb)
+               "  with a phase turn of " + juce::String (juce::roundToInt (best.turnDeg)) + juce::String::fromUTF8 ("\xc2\xb0") + " at " + juce::String (juce::roundToInt (best.turnPivotHz)) + " Hz " + db (best.withTurnDb)
                + ",  at the very most " + db (best.limitDb) + "\n"
                + (best.others > 0 ? "With the " + juce::String (best.others > 1 ? "other mics" : "other mic") + " of the group:  as recorded " + db (best.othersAsRecordedDb)
                                         + ",  lined up " + db (best.othersDb) + "\n" : juce::String())
                + (best.firstValid && std::abs (best.firstLag - best.lag) > 4.0
                       ? "An earlier arrival at the main array: " + juce::String (std::abs (1000.0 * best.firstLag / info->sampleRate), 2) + " ms (sum " + db (best.firstGainDb) + ")\n" : juce::String())
-               + (best.worthwhile() ? juce::String ("Worth lining up: ") + db (best.improvementDb()) + " to gain in all.\n"
-                                    : juce::String ("Nothing to gain by lining it up.\n"))
+               + (best.attacksHeard ? "Its note attacks reach the main array " + juce::String (std::abs (1000.0 * best.attacksLag / info->sampleRate), 2)
+                                          + (best.attacksLag <= 0.0 ? " ms after they reach it.\n" : " ms before they reach it.\n")
+                                    : juce::String ("Its note attacks are not clearly heard at the main array.\n"))
+               + (! best.measured ? juce::String ("No clear arrival to line up on.\n")
+                                  : "Lined up: " + db (best.improvementDb()) + " in all.\n")
                + meas;
     }
     measured->setText (meas.isEmpty() ? "Nothing yet. Press Analyze, then play the music." : meas.trimEnd(), juce::dontSendNotification);
     tick (measureLock, m.measureLocked, m.measureLocked ? "Locked: Analyze and Reset leave this mic alone" : "Lock this measurement");
 
-    // 4
-    pick (alignTo, m.alignTo == AlignTo::best ? 0 : m.alignTo == AlignTo::first ? 1 : (int) m.alignTo + 2);
+    // What is applied, in plain words.
     const bool split = info->numOut == 2 && std::abs (a.delayLms - a.delayRms) > 0.0005;
-    tick (delayOn, m.delayOn, "Delay:  " + (m.delayOn ? (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms"
-                                                        + (a.ref >= 0 ? juce::String (" on ") + refName[a.ref] : juce::String())
+    const auto delayText = (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms";
+    const auto degrees = [] (double d) { return juce::String (d > 0.0 ? "+" : "") + juce::String (juce::roundToInt (d)) + juce::String::fromUTF8 ("\xc2\xb0"); };
+    {
+        const auto& best = info->results.best;
+        const auto db = [] (double v) { if (std::abs (v) < 0.05) v = 0.0; return juce::String (v >= 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+        juce::String text;
+        if (! m.enabled)
+            text = "Switched off on its strip: as recorded.";
+        else
+        {
+            text << "Delay:  " << (! m.delayOn ? juce::String ("bypassed") : ! a.linedUp ? juce::String ("none") : delayText + (a.manual ? "  (by hand)" : "  (auto)")) << "\n"
+                 << "Polarity:  " << (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded") << "\n"
+                 << "Phase turn:  " << (! m.rotationOn ? juce::String ("bypassed") : a.turnActive ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("none")) << "\n"
+                 << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting") << "\n";
+            if (best.valid && best.measured)
+                text << "Sum with the main array:  " << db (best.asRecordedDb) << " as recorded,  " << db (best.gainDb) << " lined up";
+        }
+        summary->setText (text.trimEnd(), juce::dontSendNotification);
+    }
+
+    // Delay, polarity, phase
+    pick (alignTo, m.alignTo == AlignTo::best ? 0 : m.alignTo == AlignTo::first ? 1 : (int) m.alignTo + 2);
+    alignTo->setEnabled (! m.manualDelay);
+    tick (delayOn, m.delayOn, "Delay:  " + (m.delayOn ? delayText + (a.manual ? juce::String ("  set by hand") : a.ref >= 0 ? juce::String (" on ") + refName[a.ref] : juce::String())
                                                       : juce::String ("bypassed")));
     tick (polarityOn, m.polarityOn, "Polarity:  " + juce::String (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded"));
-    tick (phaseOn, m.phaseOn, "Phase by frequency:  " + juce::String (! m.phaseOn ? "bypassed" : a.phaseTaps > 0 ? "on" : "waiting for a sure analysis"));
+    tick (phaseOn, m.phaseOn, "Phase by frequency:  " + juce::String (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting for a sure analysis"));
     set (phaseAmount, m.phaseAmount * 100.0); set (phaseLow, m.phaseLowHz); set (phaseHigh, m.phaseHighHz);
     set (phaseRotation, m.phaseRotationDeg);
-    tick (rotationOn, m.rotationOn, "Phase turn:  " + (m.rotationOn ? juce::String (juce::roundToInt (m.phaseRotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0") : juce::String ("bypassed")));
+    set (phasePivot, m.phasePivotHz);
+    tick (rotationOn, m.rotationOn, "Phase turn:  " + (m.rotationOn ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("bypassed")));
     phaseRotation->setEnabled (m.rotationOn);
+    phasePivot->setEnabled (m.rotationOn);
     suggestedRotation = a.suggestedRotationDeg;
+    suggestedPivot = a.suggestedPivotHz;
+    suggestedTrim = a.suggestedTrimMs;
     rotationButton.setEnabled (a.hasSuggestedRotation);
-    rotationButton.setButtonText (a.hasSuggestedRotation ? "Set it to the measured " + juce::String (juce::roundToInt (a.suggestedRotationDeg)) + juce::String::fromUTF8 ("\xc2\xb0")
-                                                         : juce::String ("No measured rotation yet"));
-    phaseAmount->setEnabled (m.phaseOn);
-    set (offset, m.offsetMs);
-    note->setText (a.note, juce::dontSendNotification);
+    rotationButton.setButtonText (! a.hasSuggestedRotation ? juce::String ("No measured turn yet")
+                                  : std::abs (a.suggestedRotationDeg) < 0.5 ? juce::String ("Measured: no turn needed")
+                                  : "Use the measured " + degrees (a.suggestedRotationDeg) + " at " + juce::String (juce::roundToInt (a.suggestedPivotHz)) + " Hz");
+    for (auto* sl : { phaseAmount, phaseLow, phaseHigh }) sl->setEnabled (m.phaseOn);
+    set (mixLevel, m.mixLevelDb);
+    if (const bool had = note->getText().isNotEmpty(); had != a.note.isNotEmpty())
+    {
+        note->setText (a.note, juce::dontSendNotification);
+        layout();
+    }
+    else
+        note->setText (a.note, juce::dontSendNotification);
 
     // 5
     const bool panning = info->panIsOn();
@@ -395,7 +482,7 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
 
     // Main array of this microphone's group, and session.
     const auto& arr = scene.arrays[group];
-    arrayHeader->setText ("2  THE MAIN ARRAY  of group " + scene.groupNames[group], juce::dontSendNotification);
+    arrayHeader->setText ("THE MAIN ARRAY  of group " + scene.groupNames[group], juce::dontSendNotification);
     pick (arrayType, (int) arr.type); pick (arrayPattern, (int) arr.pattern);
     set (spacing, arr.spacingCm); set (arrayAngle, arr.angleDeg); set (forward, arr.centreForwardCm);
     set (arrayHeight, arr.height); set (rotation, arr.rotationDeg);
@@ -424,12 +511,16 @@ void Inspector::commitMic()
         m.delayOn = delayOn->getToggleState();
         m.polarityOn = polarityOn->getToggleState();
         m.phaseOn = phaseOn->getToggleState();
-        m.offsetMs = offset->getValue();
+        m.mixLevelDb = mixLevel->getValue();
         m.alignTo = alignTo->getSelectedItemIndex() <= 0 ? AlignTo::best : alignTo->getSelectedItemIndex() == 1 ? AlignTo::first : (AlignTo) (alignTo->getSelectedItemIndex() - 2);
         m.phaseAmount = phaseAmount->getValue() * 0.01;
         m.phaseLowHz = phaseLow->getValue();
         m.phaseHighHz = juce::jmax (phaseHigh->getValue(), m.phaseLowHz * 1.5);
+        // Turned by hand, the touch of delay that went with the measured turn no longer applies.
+        if (! juce::approximatelyEqual (m.phaseRotationDeg, phaseRotation->getValue()) || ! juce::approximatelyEqual (m.phasePivotHz, phasePivot->getValue()))
+            m.phaseTrimMs = 0.0;
         m.phaseRotationDeg = phaseRotation->getValue();
+        m.phasePivotHz = phasePivot->getValue();
         m.rotationOn = rotationOn->getToggleState();
         m.measureLocked = measureLock->getToggleState();
         if (selectedIsPair) m.pairPanOn = panOn->getToggleState(); else m.panOn = panOn->getToggleState();

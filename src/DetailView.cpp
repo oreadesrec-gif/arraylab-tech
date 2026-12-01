@@ -238,7 +238,7 @@ void DetailView::paint (juce::Graphics& g)
     auto caption = juce::Rectangle<float> (12.0f, correlationArea.getBottom() + 26.0f, (float) getWidth() - 24.0f, 34.0f);
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.5f));
-    juce::String zoneText = "Bottom: phase left once the delay is set, by frequency. Grey: measured. Blue: after the correction. Green strip: how far each band is trusted.";
+    juce::String zoneText = "Bottom: phase left once the delay is set, by frequency. Grey: measured. Blue: with the phase turn and the correction by frequency. Green strip: how far each band is trusted.";
     g.drawText (zoneText, caption.removeFromTop (16.0f), juce::Justification::left, false);
     if (const auto& z = mic.results.zones[ref]; z.valid)
     {
@@ -289,7 +289,9 @@ void DetailView::paint (juce::Graphics& g)
                                                                 xOf (juce::jlimit (fLo, fHi, mic.state.phaseHighHz)), plot.getBottom()));
     }
 
-    const bool correcting = mic.applied.ref == ref && mic.applied.phaseTaps > 0;
+    // What is in the signal path: the phase turn (an all-pass stage) and, or, the filter by frequency.
+    const auto stage = mic.applied.turnActive ? makePhaseTurn (mic.state.phaseRotationDeg, mic.state.phasePivotHz, sr) : PhaseTurn {};
+    const bool correcting = mic.applied.ref == ref && (mic.applied.phaseTaps > 0 || stage.active);
     const double flip = used.polarity != res.polarity ? kPi : 0.0;
     juce::Path before, after;
     bool started = false;
@@ -300,7 +302,7 @@ void DetailView::paint (juce::Graphics& g)
         if (f > 0.47 * sr) break;
         const float x = xOf (f);
         const double seen = wrapPhase (curve.phase[b] + flip + 2.0 * kPi * f * used.shift / sr);
-        const double left = correcting ? wrapPhase (seen - mic.applied.correction[b]) : seen;
+        const double left = correcting ? wrapPhase (seen - (mic.applied.phaseTaps > 0 ? mic.applied.correction[b] : 0.0f) + phaseTurnAt (stage, f, sr)) : seen;
         const float yb = yOf (seen), ya = yOf (left);
 
         // A jump across the +/-180 line is a wrap, not a slope: lift the pen.
@@ -325,7 +327,7 @@ void DetailView::paint (juce::Graphics& g)
         g.setColour (ui::dim);
         g.setFont (juce::FontOptions (12.0f));
         g.drawText (mic.applied.ref != ref ? "Not the reference in use: shown for comparison only."
-                                           : "Phase by frequency is bypassed: tick it in section 4 to see the corrected curve.",
+                                           : "No phase correction in use. A phase turn, or phase by frequency, would show here in blue.",
                     plot.reduced (10.0f, 6.0f).removeFromTop (16.0f), juce::Justification::right, false);
     }
 }

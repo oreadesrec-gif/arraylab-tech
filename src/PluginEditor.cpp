@@ -143,6 +143,7 @@ void ArrayLabEditor::showView (int which)
     stripView.setVisible (which == 1);
     checkView.setVisible (which == 2);
     detailView.setVisible (which == 3);
+    inspector.setView (which);
     timerCallback();
 }
 
@@ -196,13 +197,11 @@ void ArrayLabEditor::timerCallback()
     else if (! anyResult)                   h = "Press Analyze, then play the music. The result stays until you press Reset analysis.";
     else
     {
-        // Point out a microphone that has little to do with the main array of its group.
+        // Point out a microphone the analysis could not place.
         for (auto& m : mics)
-            if (! isMain (m.state.role) && m.results.stabilityWindows >= 3 && m.sampleRate > 0.0
-                && 1000.0 * m.results.stabilitySpread / m.sampleRate > Benefit::steadyMs)
+            if (! isMain (m.state.role) && m.state.enabled && m.results.best.valid && ! m.results.best.measured && ! m.state.manualDelay)
             {
-                h = m.state.name + juce::String::fromUTF8 (": its delay against the main array wanders (\xc2\xb1 ") + juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 1)
-                    + " ms). If it is another instrument, give it its own group and main pair.";
+                h = m.state.name + ": no clear arrival against the main array. Analyse a longer passage while it plays, or set its delay by hand on its strip.";
                 break;
             }
         if (h.isEmpty() && hub.sessionShiftMs() > 0.0)
@@ -268,7 +267,7 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 0.9 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.0 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
@@ -287,13 +286,21 @@ juce::String ArrayLabEditor::buildReport() const
         }
         if (const auto& b = m.results.best; ! main (m) && b.valid)
             s << "\tbest " << juce::String (1000.0 * b.lag / m.sampleRate, 3) << "ms pol " << b.polarity << " sum asRecorded " << juce::String (b.asRecordedDb, 2)
-              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB rot " << juce::String (b.rotationDeg, 0) << "deg " << juce::String (b.withRotationDb, 2) << " limit " << juce::String (b.limitDb, 2)
+              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB turn " << juce::String (b.turnDeg, 0) << "deg@" << juce::String (b.turnPivotHz, 0) << "Hz " << juce::String (b.withTurnDb, 2) << " limit " << juce::String (b.limitDb, 2)
+              << (b.measured ? (b.coarse ? " MEASURED-ON-ATTACKS" : " MEASURED") : " NO-ARRIVAL") << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);
         for (int r = 0; r < kNumRefs; ++r)
             if (const auto& v = m.results.vs[r]; v.valid && ! main (m))
             {
-                s << "\t[" << r << "] snr " << juce::String (v.snr, 1) << " frames " << v.frames << " peaks";
+                s << "\t[" << r << "] snr " << juce::String (v.snr, 1) << " cluster " << juce::String (v.clusterRatio, 1) << (v.coarse ? " coarse" : "") << " frames " << v.frames;
+                if (r < 3 && m.results.attacks[r].count > 0)
+                {
+                    s << " attacks";
+                    for (int k = 0; k < m.results.attacks[r].count; ++k)
+                        s << " " << juce::String (1000.0 * m.results.attacks[r].found[k].lag / m.sampleRate, 2) << "ms:" << juce::String (m.results.attacks[r].found[k].score, 1) << ":" << juce::String (m.results.attacks[r].found[k].height, 1);
+                }
+                s << " peaks";
                 for (int p = 0; p < v.numPeaks; ++p) s << " " << juce::String (1000.0 * v.peaks[p].lag / m.sampleRate, 2) << "ms:" << juce::String (v.peaks[p].value, 2) << ":" << juce::String (v.peaks[p].gainDb, 1) << "dB";
             }
         s << "\n";
@@ -351,8 +358,11 @@ bool ArrayLabEditor::keyPressed (const juce::KeyPress& key)
     for (auto& m : mics)
         if (m.index == selected && ! isMain (m.state.role) && m.sampleRate > 0.0)
         {
+            // The delay becomes the user's own, starting from the one in use.
             auto state = hub.getMic (selected);
-            state.offsetMs += direction * (key.getModifiers().isShiftDown() ? 10.0 : 1.0) * 1000.0 / m.sampleRate;
+            state.manualDelayMs = (std::abs (m.applied.delayLms) >= std::abs (m.applied.delayRms) ? m.applied.delayLms : m.applied.delayRms)
+                                  + direction * (key.getModifiers().isShiftDown() ? 10.0 : 1.0) * 1000.0 / m.sampleRate;
+            state.manualDelay = true;
             hub.setMic (selected, state);
             timerCallback();
             return true;

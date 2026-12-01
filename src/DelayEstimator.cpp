@@ -512,6 +512,15 @@ int DelayEstimator::gainCandidates (const Fft& fft, double sampleRate, std::vect
     return count;
 }
 
+void DelayEstimator::bands (double sampleRate, double lag, Bands& out) const
+{
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        int bins;
+        out.valid[b] = numFrames > 0 && ! sxy.empty() && band (b, sampleRate, lag, out.cross[b], out.xx[b], out.yy[b], bins);
+    }
+}
+
 std::complex<double> DelayEstimator::sumVector (double sampleRate, double lag, int polarity, double lowHz, double highHz, double level) const
 {
     std::complex<double> total {};

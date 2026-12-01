@@ -80,6 +80,67 @@ private:
     int fade = 0, fadeLength = 1;
 };
 
+/** The phase stage in the signal path. A new setting is faded in beside the old one over a few
+    milliseconds, each running its own filter, so that turning the knob never clicks. */
+class TurnStage
+{
+public:
+    void prepare (int fadeSamples) noexcept
+    {
+        fadeLength = juce::jmax (1, fadeSamples);
+        current = target = pending = {};
+        hasPending = false;
+        fade = 0;
+        for (auto& st : state) st = {};
+        for (auto& st : nextState) st = {};
+    }
+
+    void setTarget (const arraylab::PhaseTurn& t) noexcept
+    {
+        if (fade > 0) { if (! (t == target)) { pending = t; hasPending = true; } else hasPending = false; return; }
+        if (t == current) return;
+        begin (t);
+    }
+
+    bool idle() const noexcept { return fade == 0 && ! current.active; }
+
+    /** One sample of every channel in use; call once per sample for channel 0, then channel 1. */
+    float process (int channel, float in) noexcept
+    {
+        float out = current.active ? state[channel].process (current, in) : in;
+        if (fade > 0)
+        {
+            const float next = target.active ? nextState[channel].process (target, in) : in;
+            out += (next - out) * (1.0f - (float) fade / (float) fadeLength);
+        }
+        return out;
+    }
+
+    /** After the last channel of a sample. */
+    void advance() noexcept
+    {
+        if (fade > 0 && --fade == 0)
+        {
+            current = target;
+            for (int ch = 0; ch < 2; ++ch) state[ch] = nextState[ch];
+            if (hasPending) { hasPending = false; if (! (pending == current)) begin (pending); }
+        }
+    }
+
+private:
+    void begin (const arraylab::PhaseTurn& t) noexcept
+    {
+        target = t;
+        for (int ch = 0; ch < 2; ++ch) nextState[ch] = {};
+        fade = fadeLength;
+    }
+
+    arraylab::PhaseTurn current, target, pending;
+    arraylab::PhaseTurnState state[2], nextState[2];
+    bool hasPending = false;
+    int fade = 0, fadeLength = 1;
+};
+
 class ArrayLabProcessor : public juce::AudioProcessor,
                           private juce::Timer
 {
@@ -126,6 +187,7 @@ private:
     int ringMask = 0, writePos = 0;
     DelayTap tap[2];
     juce::SmoothedValue<float> gain[2], cross[2];
+    TurnStage turnStage;
     juce::dsp::Convolution phaseFilter { juce::dsp::Convolution::Latency { 0 } };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ArrayLabProcessor)

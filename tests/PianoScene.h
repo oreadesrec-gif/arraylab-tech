@@ -4,6 +4,7 @@
 #pragma once
 #include "../src/Fft.h"
 #include "../src/Scene.h"
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <random>

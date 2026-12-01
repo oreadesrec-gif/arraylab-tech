@@ -1,7 +1,10 @@
 // Checks the analysis engine on synthetic "music-like" signals with known answers.
 #include "DelayEstimator.h"
 #include "Fractional.h"
+#include "Onset.h"
 #include "PhaseFir.h"
+#include "PhaseTurn.h"
+#include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -446,6 +449,78 @@ static bool geometryCase()
     return report ("plan geometry and pan", ok, "located (%.2f, %.2f)  natural pan %+.2f  gains L %.2f R %.2f", p.x, p.y, pan, l, r);
 }
 
+// A piano in a hall 9 dB louder than its direct sound at the main microphone: a wide instrument
+// in a room, where no single peak of the waveform stands clear. The note attacks still tell
+// when the sound arrives, and the waveform, asked there and nowhere else, gives the delay.
+static bool attacksCase (const Fft& fft)
+{
+    const std::vector<pianoscene::Mic> mics { { -0.35, 0.45 }, { -0.25, 3.0 } };
+    const double seconds = 28.0;
+    const auto scene = pianoscene::make (kRate, seconds + 1.0, mics, 9.0);
+    const auto elsewhere = pianoscene::make (kRate, seconds + 1.0, mics, 9.0, 1.8, 77);
+
+    OnsetSpectrum ref, tgt, stranger;
+    ref.prepare (kRate, kFrame); tgt.prepare (kRate, kFrame); stranger.prepare (kRate, kFrame);
+    const Fft small (ref.size());
+    OnsetEstimator own, other;
+    own.reset (ref.size(), ref.decimation(), 60.0 / 343.0 * kRate);
+    other.reset (ref.size(), ref.decimation(), 60.0 / 343.0 * kRate);
+    DelayEstimator wave;
+    wave.reset (kFrame);
+    FrameSpectrum fx (kFrame), fy (kFrame);
+    std::vector<std::complex<float>> scratch;
+    for (size_t p = 0; p + (size_t) kFrame <= (size_t) (seconds * kRate); p += (size_t) kHop)
+    {
+        ref.compute (small, scene.signal[1].data() + p);
+        tgt.compute (small, scene.signal[0].data() + p);
+        stranger.compute (small, elsewhere.signal[0].data() + p);
+        own.accumulate (small, scratch, ref, tgt, kRate);
+        other.accumulate (small, scratch, ref, stranger, kRate);
+        fx.compute (fft, scene.signal[1].data() + p);
+        fy.compute (fft, scene.signal[0].data() + p);
+        wave.accumulate (fx, fy);
+    }
+    const SearchRange range { -60.0 / 343.0 * kRate, 0.003 * kRate };
+    const auto a = own.estimate (kRate, range), b = other.estimate (kRate, range);
+    const auto alone = wave.estimate (fft, kRate, scratch, range);
+    const auto guided = wave.estimate (fft, kRate, scratch, range.within (a.found[0].lag, 0.0015 * kRate));
+    // By the geometry the close microphone hears each note 5.7 to 7.6 ms before the far one.
+    const auto ms = [] (double lag) { return -1000.0 * lag / kRate; };
+    const bool placed = a.likely() && ms (a.found[0].lag) > 5.4 && ms (a.found[0].lag) < 7.9;
+    return report ("attacks tell the arrival in a loud hall", placed && ! b.sure() && guided.valid && ms (guided.delaySamples) > 5.4 && ms (guided.delaySamples) < 7.9,
+                   "attacks at %.2f ms (steadiness %.1f, height %.0f); a stranger scores %.1f; waveform alone %.2f ms (%.1f x floor), asked there %.2f ms (%.1f x)",
+                   ms (a.found[0].lag), a.found[0].score, a.found[0].height, b.count > 0 ? b.found[0].score : 0.0, ms (alone.delaySamples), alone.snr, ms (guided.delaySamples), guided.snr);
+}
+
+// The phase stage: exact to the degree at its pivot, level untouched, lows or highs left alone.
+static bool turnCase()
+{
+    const auto measure = [] (const PhaseTurn& stage, double hz, double& gainDb)
+    {
+        // A sine through the stage itself, compared with the sine that went in.
+        PhaseTurnState state;
+        double si = 0.0, co = 0.0, power = 0.0;
+        const int length = 96000, settle = 24000;
+        for (int i = 0; i < length; ++i)
+        {
+            const double w = 2.0 * kPi * hz * i / kRate;
+            const float out = state.process (stage, (float) std::sin (w));
+            if (i < settle) continue;
+            si += out * std::sin (w); co += out * std::cos (w); power += (double) out * out;
+        }
+        gainDb = 10.0 * std::log10 (2.0 * power / (length - settle));
+        return std::atan2 (co, si) * 180.0 / kPi;
+    };
+    double g1, g2, g3, g4;
+    const auto lead = makePhaseTurn (37.0, 250.0, kRate), lag = makePhaseTurn (-90.0, 1000.0, kRate);
+    const double atPivot = measure (lead, 250.0, g1), top = measure (lead, 12000.0, g2), bottom = measure (lead, 20.0, g3), lagging = measure (lag, 1000.0, g4);
+    const bool ok = std::abs (atPivot - 37.0) < 0.05 && std::abs (top) < 3.0 && bottom > 145.0 && bottom <= 180.0 && std::abs (lagging + 90.0) < 0.05
+                    && std::abs (g1) < 0.01 && std::abs (g2) < 0.01 && std::abs (g4) < 0.01
+                    && std::abs (phaseTurnAt (lead, 250.0, kRate) * 180.0 / kPi - 37.0) < 1.0e-6 && ! makePhaseTurn (0.0, 250.0, kRate).active;
+    return report ("phase stage, to the degree", ok, "+37 deg at 250 Hz: %.2f deg there, %.1f at 12 kHz, %.0f at 20 Hz, level %+.3f dB; -90 at 1 kHz: %.2f deg",
+                   atPivot, top, bottom, g1, lagging);
+}
+
 int main()
 {
     Fft fft (kFrame);
@@ -469,5 +544,7 @@ int main()
     ok &= zoneCase (fft);
     ok &= fractionCase();
     ok &= geometryCase();
+    ok &= attacksCase (fft);
+    ok &= turnCase();
     return ok ? 0 : 1;
 }

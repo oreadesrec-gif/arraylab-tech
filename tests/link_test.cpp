@@ -157,6 +157,7 @@ int main()
 
     bool ok = true;
     const auto check = [&] (bool cond, const juce::String& what) { ok &= cond; std::printf ("%-64s %s\n", what.toRawUTF8(), cond ? "ok" : "FAIL"); };
+    const auto proc0Latency = [&] { spot[0].updateLatency(); return spot[0].getLatencySamples(); };
 
     //==========================================================================
     run (3.0);
@@ -296,33 +297,44 @@ int main()
     check (withPhase > 0.9 && withPhase > withoutPhase + 0.05, "phase by frequency brings the phase-shifted spot in line");
     check (lowsOnly > withoutPhase + 0.02 && lowsOnly < withPhase - 0.05, "phase range: limited to the lows, it corrects only part");
 
-    // Phase turned by hand, to the degree: the match with the reference follows the cosine of the angle.
+    // The phase turn, to the degree: an all-pass stage in the signal path. What comes out must be
+    // the reference passed through that very stage: so many degrees at the pivot, the level untouched.
     {
         double seen[3];
-        const double angles[3] = { 37.0, 90.0, 180.0 };
+        const double angles[3] = { 37.0, -90.0, 180.0 }, pivots[3] = { 250.0, 1000.0, 250.0 };
         for (int i = 0; i < 3; ++i)
         {
-            edit (spot[0], [&] (MicState& m) { m.phaseRotationDeg = angles[i]; });
+            edit (spot[0], [&] (MicState& m) { m.phaseRotationDeg = angles[i]; m.phasePivotHz = pivots[i]; });
             listen (2.0);
-            seen[i] = match (tail (outL[0]), tail (nearest0));
+            const auto stage = makePhaseTurn (angles[i], pivots[i], sr);
+            PhaseTurnState state;
+            std::vector<float> turned;
+            for (float v : nearest0) turned.push_back (state.process (stage, v));
+            seen[i] = match (tail (outL[0]), tail (turned));
         }
-        edit (spot[0], [] (MicState& m) { m.phaseRotationDeg = 0.0; });
-        std::printf ("  phase turned by hand: 37 deg -> match %.3f (cos = 0.799), 90 deg -> %.3f (0), 180 deg -> %.3f (-1)\n", seen[0], seen[1], seen[2]);
-        check (std::abs (seen[0] - 0.799) < 0.03 && std::abs (seen[1]) < 0.04 && seen[2] < -0.97, "phase can be turned by hand, to the degree");
-        check (info (spot[2]).applied.hasSuggestedRotation, "the analysis proposes a rotation for a phase-shifted spot");
+        const auto atPivot = phaseTurnAt (makePhaseTurn (37.0, 250.0, sr), 250.0, sr) * 180.0 / kPi;
+        const int tapsWithTurn = info (spot[0]).applied.phaseTaps;
+        edit (spot[0], [] (MicState& m) { m.phaseRotationDeg = 0.0; m.phasePivotHz = 250.0; });
+        std::printf ("  phase turn: 37 deg at 250 Hz -> match with the reference through that stage %.4f; -90 at 1 kHz -> %.4f; 180 -> %.4f. The stage gives %.2f deg at its pivot.\n",
+                     seen[0], seen[1], seen[2], atPivot);
+        check (seen[0] > 0.999 && seen[1] > 0.999 && seen[2] > 0.999 && std::abs (atPivot - 37.0) < 0.01, "the phase turn is an all-pass stage, exact to the degree at its pivot");
+        check (tapsWithTurn == 0 && proc0Latency() == 0, "it needs no filter by frequency and adds no latency");
+        const auto b3 = info (spot[2]).results.best;
+        std::printf ("  spot 3 (phase-shifted): the analysis proposes %+.0f deg at %.0f Hz: sum %+.2f dB -> %+.2f dB\n", b3.turnDeg, b3.turnPivotHz, b3.gainDb, b3.withTurnDb);
+        check (info (spot[2]).applied.hasSuggestedRotation && b3.withTurnDb >= b3.gainDb - 1.0e-9, "the analysis says what a phase turn would add, and offers none it cannot justify");
     }
 
     // One bypass per function: the delay can stay while the phase turn goes, and the reverse.
     {
         const double lined = info (spot[0]).applied.delayLms;
         edit (spot[0], [] (MicState& m) { m.phaseRotationDeg = 40.0; });
-        const int tapsIn = info (spot[0]).applied.phaseTaps;
+        const bool turnIn = info (spot[0]).applied.turnActive;
         edit (spot[0], [] (MicState& m) { m.rotationOn = false; });
         const auto phaseOut = info (spot[0]);
         edit (spot[0], [] (MicState& m) { m.rotationOn = true; m.delayOn = false; });
         const auto delayOut = info (spot[0]);
         edit (spot[0], [] (MicState& m) { m.delayOn = true; m.phaseRotationDeg = 0.0; });
-        check (tapsIn > 0 && phaseOut.applied.phaseTaps == 0 && std::abs (phaseOut.applied.delayLms - lined) < 1e-9
+        check (turnIn && ! phaseOut.applied.turnActive && std::abs (phaseOut.applied.delayLms - lined) < 1e-9
                    && std::abs (phaseOut.state.phaseRotationDeg - 40.0) < 1e-9, "bypass per function: phase turn out, the delay stays and the 40 degrees are remembered");
         check (delayOut.applied.delayLms < 1e-9, "bypass per function: delay out, nothing is delayed");
         edit (spot[1], [] (MicState& m) { m.polarityOn = false; m.flip = true; });

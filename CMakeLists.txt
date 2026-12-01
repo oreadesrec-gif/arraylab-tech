@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArrayLab VERSION 0.9.0 LANGUAGES C CXX)
+project(ArrayLab VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,7 @@ target_link_libraries(ArrayLab
 
 enable_testing()
 add_executable(engine_test tests/engine_test.cpp)
+target_include_directories(engine_test PRIVATE tests)
 target_link_libraries(engine_test PRIVATE arraylab_engine)
 add_test(NAME engine_test COMMAND engine_test)
 

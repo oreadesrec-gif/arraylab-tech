@@ -3,6 +3,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 #include "DelayEstimator.h"
 #include "Onset.h"
+#include "PhaseTurn.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -37,6 +38,7 @@ struct MicState
     double phaseLowHz = 20.0, phaseHighHz = 2000.0; // higher up, phase between distant mics is rarely stable
     double phaseRotationDeg = 0.0;      // phase turn, to the degree, read at phasePivotHz
     double phasePivotHz = 250.0;        // where the turn is exact; it eases off below and grows above, as an analogue phase stage does
+    double phaseTrimMs = 0.0;           // the touch of delay the measured turn was found with; goes in and out with it
     bool rotationOn = true;             // its own bypass: off, the value is kept but not applied
     bool peakLocked[kNumRefs] {};       // the user picked a delay by hand for this reference
     double peakLag[kNumRefs] {};
@@ -94,8 +96,9 @@ struct Benefit
     bool attacksHeard = false;      // the note attacks were found at the main array...
     double attacksLag = 0.0, attacksScore = 0.0; // ...there (samples), this far above chance
 
-    // The phase stage that would add most once the delay is set: so many degrees at such a frequency.
-    double turnDeg = 0.0, turnPivotHz = 250.0, withTurnDb = 0.0;
+    // The phase stage that would add most, found together with the touch of delay that suits it:
+    // so many degrees at such a frequency, the delay moved by so many samples.
+    double turnDeg = 0.0, turnPivotHz = 250.0, turnShift = 0.0, withTurnDb = 0.0;
 
     /** Under this, lining the microphone up is not worth touching it. */
     static constexpr double worthwhileDb = 0.3;
@@ -115,7 +118,7 @@ struct Candidate
     int polarity = 1;
     double gainDb = 0.0;
     bool coarse = false;     // where the attacks arrive, for want of a waveform peak there
-    double bonusDb = 0.0;    // a little in favour of the arrival the evidence points to most
+    double bonusDb = 0.0;    // a little in favour of the arrival the evidence points to most, and of a real peak
     double score() const noexcept { return gainDb + bonusDb; }
 };
 
@@ -167,8 +170,10 @@ struct MicApplied
     int polarity = 1;
     int phaseTaps = 0;
     double pan = 0.0, suggestedPan = 0.0;
-    bool hasSuggestedRotation = false;  // the single rotation that would best line this microphone up
-    double suggestedRotationDeg = 0.0;
+    bool hasSuggestedRotation = false;  // the phase turn that would add most to the sum...
+    double suggestedRotationDeg = 0.0, suggestedPivotHz = 250.0; // ...so many degrees at such a frequency...
+    double suggestedTrimMs = 0.0;       // ...with the delay moved by this much
+    bool turnActive = false;            // the phase stage is in the signal path
     float correction[kFineBands] {};    // phase taken out per band
     juce::String note;
 };
@@ -249,6 +254,7 @@ public:
         std::atomic<float> crossLR { 0.0f }, crossRL { 0.0f }; // stereo pair being panned: left into right, right into left
         std::atomic<int> bypassDelay { 0 };                  // the session latency alone
         std::atomic<bool> phaseOn { false }, fromMono { false }, isMain { false };
+        std::atomic<float> turnDeg { 0.0f }, turnPivotHz { 250.0f };       // the phase stage: off at 0 degrees
     };
 
     using FirSink = std::function<void (const std::vector<float>&)>;
@@ -400,9 +406,9 @@ private:
     void readout (const Target&, double sampleRate);
     void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, const ArrivalResult* attacks, Benefit& best);
     std::vector<const DelayEstimator*> judgesFor (const Target&) const;
-    void finishBenefit (const Target&, double sampleRate, Benefit&) const;
+    void finishBenefit (const Target&, double sampleRate, Benefit&, bool fitTurn) const;
     void buildLinks();
-    void jointSolve (double sampleRate);
+    void jointSolve (double sampleRate, bool final);
     void detail();
     void reread();
     void check();

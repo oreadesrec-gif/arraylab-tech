@@ -4,8 +4,8 @@
 #include "Theme.h"
 
 /** The working view: one line per microphone, like the strips of a console. What matters
-    for a session is on that line: what there is to gain, the delay, polarity, phase, the
-    microphone's level in the mix, and switches to hear the difference. */
+    for a session is on that line: what there is to gain, the delay (the analysis's, or the
+    user's own), polarity, phase, and switches to hear the difference. */
 class StripView : public juce::Component
 {
 public:
@@ -20,8 +20,9 @@ public:
     // Column positions, shared by the header and every row.
     struct Columns
     {
-        static constexpr int name = 8, on = 142, gain = 184, delayIn = 250, delay = 280, minus = 382, plus = 406, polarityIn = 436, flip = 466,
-                             rotationIn = 504, rotation = 534, measured = 614, byFreq = 664, level = 716, steady = 802, solo = 876, lock = 922, end = 968;
+        static constexpr int name = 8, on = 142, gain = 184, delayIn = 250, delay = 280, minus = 382, plus = 406, automatic = 432,
+                             polarityIn = 486, flip = 516, rotationIn = 554, rotation = 584, measured = 664, byFreq = 714,
+                             steady = 768, solo = 846, lock = 892, end = 938;
     };
 
 private:

@@ -17,19 +17,24 @@ private:
     juce::Colour automatic;
 };
 
-/** Settings of the selected microphone. Only what applies to that microphone is shown. */
+/** Settings of the selected microphone. Only what applies to that microphone is shown, and only
+    what the view on the left has a use for: a few lines beside the strips, position and pan
+    beside the plan, the measurement and its finer settings beside the Detail view. */
 class Inspector : public juce::Component
 {
 public:
     explicit Inspector (arraylab::Hub&);
     void update (const juce::Array<arraylab::MicInfo>&, const arraylab::Scene&, int selectedSlot);
+    /** 0: Stage, 1: Mix, 2: Check, 3: Detail. */
+    void setView (int which);
     void resized() override;
     void paint (juce::Graphics&) override;
 
 private:
     // A row is shown only when every condition it needs holds for the selected microphone.
     enum Need { always = 0, notMain = 1, pairOnly = 2, mainOnly = 4, canPan = 8, stereoTrack = 16, cannotPan = 32, monoPan = 64 };
-    struct Row { juce::Label* label; juce::Component* control; int height; int need; };
+    enum Where { inStage = 1, inMix = 2, inCheck = 4, inDetail = 8, everywhere = 15 };
+    struct Row { juce::Label* label; juce::Component* control; int height; int need; int views; };
 
     juce::Label& header (const juce::String&, int need = always);
     juce::Label& help (const juce::String&, int need = always, int height = 30);
@@ -45,7 +50,7 @@ private:
     static juce::String panText (double pan);
 
     arraylab::Hub& hub;
-    int slot = -1, group = 0, context = -1;
+    int slot = -1, group = 0, context = -1, view = 1, showIn = everywhere;
     bool refreshing = false;
     arraylab::Role lastRole = arraylab::Role::spot;
 
@@ -61,8 +66,9 @@ private:
     double suggestedRotation = 0.0;
     juce::ComboBox *role, *groupBox, *pattern, *arrayType, *arrayPattern, *panLaw, *alignTo, *precision, *partnerBox;
     juce::Array<int> partnerSlots;
-    juce::Slider *x, *y, *z, *angle, *sourceDistance, *pairSpacing, *pairAngle, *offset, *pan, *pairWidth, *phaseAmount, *phaseLow, *phaseHigh, *phaseRotation,
-                 *spacing, *arrayAngle, *forward, *arrayHeight, *rotation, *temperature;
+    juce::Slider *x, *y, *z, *angle, *sourceDistance, *pairSpacing, *pairAngle, *pan, *pairWidth, *phaseAmount, *phaseLow, *phaseHigh, *phaseRotation,
+                 *phasePivot, *mixLevel, *spacing, *arrayAngle, *forward, *arrayHeight, *rotation, *temperature;
     juce::ToggleButton *delayOn, *polarityOn, *phaseOn, *panOn, *monoSource, *followPlan, *timeDifference, *measureLock, *allowAdvance, *rotationOn;
-    juce::Label *roleHelp, *measured, *note, *arrayHeader, *panStatus;
+    juce::Label *roleHelp, *measured, *note, *arrayHeader, *panStatus, *summary;
+    double suggestedPivot = 250.0, suggestedTrim = 0.0;
 };

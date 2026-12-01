@@ -153,6 +153,16 @@ public:
     int gainCandidates (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& scratch, SearchRange range,
                         Peak* found, int maxFound, double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
 
+    /** What sumGain adds up, laid out band by band: the powers of each 1/12 octave and what the two
+        microphones share there, turned back by `lag`. For trying many phase settings at once. */
+    struct Bands
+    {
+        std::complex<double> cross[kFineBands];
+        double xx[kFineBands] {}, yy[kFineBands] {};
+        bool valid[kFineBands] {};
+    };
+    void bands (double sampleRate, double lag, Bands&) const;
+
     /** Direction of the leftover phase, weighted the same way: minus its angle is the best single rotation. */
     std::complex<double> sumVector (double sampleRate, double lag, int polarity, double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
 
