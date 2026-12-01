@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(JUCE)
 add_library(arraylab_engine STATIC
     src/Fft.cpp
     src/DelayEstimator.cpp
+    src/Onset.cpp
     src/PhaseFir.cpp)
 target_include_directories(arraylab_engine PUBLIC src)
 set_target_properties(arraylab_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -71,3 +72,8 @@ juce_add_console_app(joint_test PRODUCT_NAME "joint_test")
 target_sources(joint_test PRIVATE tests/joint_test.cpp)
 target_link_libraries(joint_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME joint_test COMMAND joint_test)
+
+juce_add_console_app(piano_test PRODUCT_NAME "piano_test")
+target_sources(piano_test PRIVATE tests/piano_test.cpp)
+target_link_libraries(piano_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME piano_test COMMAND piano_test)

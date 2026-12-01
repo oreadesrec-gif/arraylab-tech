@@ -23,15 +23,24 @@ struct DelayResult
     double confidence = 0.0;   // 0..1, share of the spectrum that agrees on this delay
     int    frames = 0;         // analysis frames that went into it
     bool   reliable = false;   // the peak stands clear of the floor: safe to apply
+    bool   coarse = false;     // the delay is where the note attacks arrive; the waveform could not refine it
+    bool   focused = false;    // it was looked for where the attacks arrive, not over the whole range
     double snr = 0.0;          // peak height over the correlation floor
+    double clusterLag = 0.0;   // where the correlation gathers most, taken over a millisecond and a half...
+    double clusterRatio = 0.0; // ...and how far that stands above what is usual elsewhere
     int    numPeaks = 0;       // candidates, strongest first; peaks[0] is the one chosen
     Peak   peaks[kMaxPeaks];
 };
 
-/** Delays outside this range are not considered (in samples). */
+/** Delays outside this range are not considered (in samples). When the arrival is already known
+    roughly, `focus` narrows where the delay itself is looked for; the rest of the range still
+    serves to tell a real peak from the floor. */
 struct SearchRange
 {
     double minLag = -1.0e9, maxLag = 1.0e9;
+    double focusMin = -1.0e9, focusMax = 1.0e9;
+    bool focused() const noexcept { return focusMin > -1.0e8 || focusMax < 1.0e8; }
+    SearchRange within (double centre, double halfWidth) const noexcept { return { minLag, maxLag, centre - halfWidth, centre + halfWidth }; }
 };
 
 /** The correlation over the search range, thinned for display. */
@@ -106,6 +115,23 @@ public:
     DelayResult estimate (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& scratch,
                           SearchRange range = {}, CorrelationCurve* curve = nullptr, bool weighted = true) const;
 
+    /** A sound common to two microphones seldom shows as one sharp peak: a wide instrument, or a
+        room, spreads it over a millisecond or so. This much above the usual, the gathering is real. */
+    static constexpr double clusterSure = 8.0;
+
+    struct Correlation
+    {
+        int lo = 0, hi = 0;         // range of lags worth reading
+        int focusLo = 0, focusHi = 0; // where the delay itself is to be looked for
+        int numBins = 0;            // frequencies behind it
+        int clusterLag = 0;
+        double clusterRatio = 0.0;
+    };
+
+    /** The cross-correlation itself, left in `c` (lag i at index (i + size) % size). */
+    bool correlation (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& c, SearchRange range,
+                      bool weighted, Correlation& info) const;
+
     /** Sharpens a delay to a fraction of a sample from the slope of the phase. */
     double refineDelay (double sampleRate, double delaySamples, int polarity) const;
 
@@ -121,7 +147,9 @@ public:
                     double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
 
     /** The delays most likely to make that sum fullest: peaks of the correlation weighted exactly as
-        sumGain weighs the spectrum. Their `value` only carries the polarity; score them with sumGain. */
+        sumGain weighs the spectrum. The sign of their `value` is the polarity, its size how many times
+        the peak stands above the floor of that correlation (1 when the range is too narrow to tell);
+        score them with sumGain. */
     int gainCandidates (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& scratch, SearchRange range,
                         Peak* found, int maxFound, double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
 

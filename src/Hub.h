@@ -2,6 +2,7 @@
 #include <juce_core/juce_core.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include "DelayEstimator.h"
+#include "Onset.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -29,10 +30,13 @@ struct MicState
     double mixLevelDb = 0.0;            // this microphone's level in the mix against the main array
     AlignTo alignTo = AlignTo::best;
     bool delayOn = true, polarityOn = true, phaseOn = false;
-    double offsetMs = 0.0;              // added after alignment (lets the main pair lead)
+    double offsetMs = 0.0;              // added after alignment (sessions of earlier versions; no longer offered)
+    bool manualDelay = false;           // the delay is set by hand: the analysis no longer decides it
+    double manualDelayMs = 0.0;         // that delay; negative moves the microphone earlier than recorded
     double phaseAmount = 1.0;           // 0..1: how much of the measured phase is taken out
     double phaseLowHz = 20.0, phaseHighHz = 2000.0; // higher up, phase between distant mics is rarely stable
-    double phaseRotationDeg = 0.0;      // turns the whole microphone's phase by hand, to the degree
+    double phaseRotationDeg = 0.0;      // phase turn, to the degree, read at phasePivotHz
+    double phasePivotHz = 250.0;        // where the turn is exact; it eases off below and grows above, as an analogue phase stage does
     bool rotationOn = true;             // its own bypass: off, the value is kept but not applied
     bool peakLocked[kNumRefs] {};       // the user picked a delay by hand for this reference
     double peakLag[kNumRefs] {};
@@ -83,6 +87,16 @@ struct Benefit
     bool firstValid = false;
     double firstLag = 0.0, firstGainDb = 0.0;
 
+    // Is there an arrival to line up on at all? Told by the note attacks, or by a waveform match
+    // that stands clear. A microphone with one is always lined up; what it gains is information.
+    bool measured = false;
+    bool coarse = false;            // lined up on the attacks alone: the room hides the finer detail
+    bool attacksHeard = false;      // the note attacks were found at the main array...
+    double attacksLag = 0.0, attacksScore = 0.0; // ...there (samples), this far above chance
+
+    // The phase stage that would add most once the delay is set: so many degrees at such a frequency.
+    double turnDeg = 0.0, turnPivotHz = 250.0, withTurnDb = 0.0;
+
     /** Under this, lining the microphone up is not worth touching it. */
     static constexpr double worthwhileDb = 0.3;
     /** Turning a microphone's polarity over needs clear evidence: this much better than leaving it. */
@@ -100,6 +114,9 @@ struct Candidate
     double lag = 0.0;
     int polarity = 1;
     double gainDb = 0.0;
+    bool coarse = false;     // where the attacks arrive, for want of a waveform peak there
+    double bonusDb = 0.0;    // a little in favour of the arrival the evidence points to most
+    double score() const noexcept { return gainDb + bonusDb; }
 };
 
 /** What the analysis measured for one microphone, against main L, C, R and their sum. */
@@ -108,6 +125,7 @@ struct MicResults
     Benefit best;
     DelayResult vs[kNumRefs];
     DelayResult vsRight[kNumRefs];      // second channel of a stereo spot
+    ArrivalResult attacks[3];           // where the note attacks arrive at main L, C and R
     PhaseCurve curve[kNumRefs];
     ZoneDelays zones[kNumRefs];
     float phaseTrim[kFineBands] {};     // extra phase found by refining against the whole sum
@@ -138,6 +156,9 @@ struct MicApplied
 {
     bool isReference = false;
     bool linedUp = false;               // a delay or polarity from the analysis is really in use
+    bool manual = false;                // the delay in use was set by hand
+    bool hasAuto = false;               // the analysis has a delay to offer...
+    double autoDelayMs = 0.0;           // ...this one
     int ref = -1;                       // reference in use
     double delayLms = 0.0, delayRms = 0.0;
     float gainL = 1.0f, gainR = 1.0f;
@@ -340,9 +361,14 @@ private:
         bool heard[2] { false, false };
         DelayEstimator shortTerm; // restarted every few seconds, to see whether the delay holds
         int shortTermRef = -1;
+        OnsetEstimator onset[3];                     // its note attacks against those of main L, C, R
+        int onsetRef[3] { -1, -1, -1 };
+        std::unique_ptr<OnsetSpectrum> onsets, onsetsRight;
+        struct Window { double lag, reach, evidence; bool fine, clear; };
+        std::vector<Window> windows;                 // where the sound is known to arrive: delays are looked for there only
         std::vector<float> history;
         std::atomic<bool> rereadRequested { false };
-        void resetEstimators (int frameSize)
+        void resetEstimators (int frameSize, int onsetSize)
         {
             for (int r = 0; r < kNumRefs; ++r) { estimator[r].reset (frameSize); estimatorRight[r].reset (frameSize); estimatorRef[r] = -1; }
             readFrames = -1;
@@ -350,7 +376,9 @@ private:
             shortTermRef = -1;
             history.clear();
             candidates.clear();
+            windows.clear();
             individual = {};
+            for (int r = 0; r < 3; ++r) { onset[r].reset (onsetSize); onsetRef[r] = -1; }
         }
     };
 
@@ -370,7 +398,7 @@ private:
     void run() override;
     void analyse();
     void readout (const Target&, double sampleRate);
-    void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, Benefit& best);
+    void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, const ArrivalResult* attacks, Benefit& best);
     std::vector<const DelayEstimator*> judgesFor (const Target&) const;
     void finishBenefit (const Target&, double sampleRate, Benefit&) const;
     void buildLinks();
@@ -403,14 +431,15 @@ private:
 
     // analysis thread state
     int frameSize = 0;
+    double preparedRate = 0.0;
     juce::int64 framePos = -1;
     double lastRate = 0.0;
     std::vector<Target> targets;
     std::vector<std::unique_ptr<PairLink>> links;
     int readCursor = 0;
-    std::unique_ptr<Fft> fft;
+    std::unique_ptr<Fft> fft, onsetFft;
     std::unique_ptr<FrameSpectrum> tgtSpectrum;
-    struct RefSpectrum { int key = -1; bool ok = false; std::unique_ptr<FrameSpectrum> spectrum; };
+    struct RefSpectrum { int key = -1; bool ok = false; std::unique_ptr<FrameSpectrum> spectrum; std::unique_ptr<OnsetSpectrum> onsets; };
     std::vector<RefSpectrum> refSpectra;
     std::vector<float> frame;
     std::vector<std::complex<float>> scratch;

@@ -14,7 +14,9 @@ void copyAlignment (const MicState& from, MicState& to)
     to.enabled = from.enabled; to.flip = from.flip; to.alignTo = from.alignTo;
     to.delayOn = from.delayOn; to.polarityOn = from.polarityOn; to.phaseOn = from.phaseOn;
     to.offsetMs = from.offsetMs; to.phaseAmount = from.phaseAmount;
+    to.manualDelay = from.manualDelay; to.manualDelayMs = from.manualDelayMs;
     to.phaseLowHz = from.phaseLowHz; to.phaseHighHz = from.phaseHighHz; to.phaseRotationDeg = from.phaseRotationDeg;
+    to.phasePivotHz = from.phasePivotHz;
     to.rotationOn = from.rotationOn;
     for (int r = 0; r < kNumRefs; ++r) { to.peakLocked[r] = from.peakLocked[r]; to.peakLag[r] = from.peakLag[r]; }
     to.panOn = from.panOn; to.panFollowsPlan = from.panFollowsPlan; to.pan = from.pan;
@@ -29,6 +31,8 @@ void writeAlignment (juce::ValueTree& t, const MicState& m)
     t.setProperty ("phaseOn", m.phaseOn, nullptr);    t.setProperty ("offsetMs", m.offsetMs, nullptr);
     t.setProperty ("phaseAmount", m.phaseAmount, nullptr); t.setProperty ("phaseRotation", m.phaseRotationDeg, nullptr);
     t.setProperty ("rotationOn", m.rotationOn, nullptr);
+    t.setProperty ("manualDelay", m.manualDelay, nullptr); t.setProperty ("manualDelayMs", m.manualDelayMs, nullptr);
+    t.setProperty ("phasePivot", m.phasePivotHz, nullptr);
     t.setProperty ("phaseLow", m.phaseLowHz, nullptr); t.setProperty ("phaseHigh", m.phaseHighHz, nullptr);
     for (int r = 0; r < kNumRefs; ++r)
     {
@@ -48,6 +52,8 @@ void readAlignment (const juce::ValueTree& t, MicState& m)
     m.phaseOn = t.getProperty ("phaseOn", m.phaseOn);  m.offsetMs = t.getProperty ("offsetMs", m.offsetMs);
     m.phaseAmount = t.getProperty ("phaseAmount", m.phaseAmount); m.phaseRotationDeg = t.getProperty ("phaseRotation", m.phaseRotationDeg);
     m.rotationOn = t.getProperty ("rotationOn", m.rotationOn);
+    m.manualDelay = t.getProperty ("manualDelay", m.manualDelay); m.manualDelayMs = t.getProperty ("manualDelayMs", m.manualDelayMs);
+    m.phasePivotHz = t.getProperty ("phasePivot", m.phasePivotHz);
     m.phaseLowHz = t.getProperty ("phaseLow", m.phaseLowHz); m.phaseHighHz = t.getProperty ("phaseHigh", m.phaseHighHz);
     for (int r = 0; r < kNumRefs; ++r)
     {
@@ -315,8 +321,9 @@ void Hub::shareWithPartner (int slot)
     b.alignTo = a.alignTo;
     b.delayOn = a.delayOn; b.polarityOn = a.polarityOn; b.phaseOn = a.phaseOn;
     b.offsetMs = a.offsetMs;
+    b.manualDelay = a.manualDelay; b.manualDelayMs = a.manualDelayMs;
     b.phaseAmount = a.phaseAmount; b.phaseLowHz = a.phaseLowHz; b.phaseHighHz = a.phaseHighHz;
-    b.phaseRotationDeg = a.phaseRotationDeg;
+    b.phaseRotationDeg = a.phaseRotationDeg; b.phasePivotHz = a.phasePivotHz;
     b.rotationOn = a.rotationOn;
     b.measureLocked = a.measureLocked;
 }
@@ -529,8 +536,9 @@ void Hub::recomputeOne (int slot)
         int ref = alignmentRef (e, m.alignTo);
 
         // The delay. By default, the one the analysis found to make the sum with the main array
-        // fullest, and only if that is worth it. A peak picked by hand, or a reference chosen by
-        // hand, takes over.
+        // fullest among those the arrival allows: a microphone whose arrival is measured is always
+        // lined up. A peak picked by hand, or a reference chosen by hand, takes over; and a delay
+        // set by hand overrides them all.
         double base = 0.0;
         bool known = false, picked = false;
         for (auto& o : own) picked |= o.locked;
@@ -560,15 +568,17 @@ void Hub::recomputeOne (int slot)
                 e[ref].polarity = best.polarity;
             }
             base = -chosen;
-            // Worth it, and does one delay hold for the whole passage?
+            known = best.measured;
             const double driftMs = sr > 0.0 ? 1000.0 * res.stabilitySpread / sr : 0.0;
-            const bool holds = res.stabilityWindows < 3 || driftMs <= Benefit::steadyMs;
-            known = best.worthwhile() && holds;
-            if (! best.worthwhile())
-                a.note = "Lining this mic up would change the sum by " + juce::String (best.gainDb - best.asRecordedDb, 2) + " dB: left as recorded.";
-            else if (! holds)
-                a.note = juce::String::fromUTF8 ("Its delay against the main array wanders by \xc2\xb1 ") + juce::String (driftMs, 2)
-                         + " ms: no single delay fits, so it is left as recorded. If it belongs to another instrument, give that instrument its own group and main pair.";
+            if (! best.measured)
+                a.note = "No clear arrival against the main array yet. Analyse a longer passage while this microphone's instrument plays, or set its delay by hand.";
+            else if (best.coarse)
+                a.note = "Lined up on its note attacks. The room hides the finer detail, so polarity and phase are left as they are: check by ear.";
+            else if (res.stabilityWindows >= 3 && driftMs > Benefit::steadyMs)
+                a.note = juce::String::fromUTF8 ("Its delay moves by \xc2\xb1 ") + juce::String (driftMs, 2)
+                         + " ms through the passage, as a wide instrument's does from one register to the next: this is the delay that suits the whole best.";
+            else if (! best.worthwhile())
+                a.note = "Lined up. The sum with the main array barely changes (" + juce::String (best.improvementDb(), 2) + " dB): these microphones share little.";
         }
         else if (ref >= 0)
         {
@@ -586,13 +596,35 @@ void Hub::recomputeOne (int slot)
         }
         else
             a.note = "Not analysed yet";
+
+        // What the analysis offers, whether or not it is what is used.
+        a.hasAuto = known;
+        a.autoDelayMs = known ? 1000.0 * base / sr + m.offsetMs + scene.leadMs : 0.0;
+
+        // By hand: this many milliseconds, whatever was measured. Polarity and phase still follow
+        // the analysis where there is one, read against the delay really in use.
+        if (m.manualDelay)
+        {
+            const double chosen = -m.manualDelayMs * 0.001 * sr;
+            if (ref < 0)
+                for (int r = 0; r < 3 && ref < 0; ++r)
+                    if (res.vs[r].valid) ref = r;
+            if (ref >= 0)
+                own[ref].shift = chosen - res.vs[ref].delaySamples;
+            base = -chosen;
+            known = true;
+            a.manual = true;
+            a.note = a.hasAuto ? "Delay set by hand (the analysis reads " + juce::String (a.autoDelayMs, 2) + " ms): Auto returns to it."
+                               : "Delay set by hand.";
+        }
         a.ref = ref;
 
         if (m.delayOn && known)
         {
-            const double offset = (m.offsetMs + scene.leadMs) * 0.001 * sr; // the session's "main leads by" applies to every lined-up mic
+            // The session's "main leads by" applies to every mic lined up by the analysis; a delay set by hand is taken as it is.
+            const double offset = a.manual ? 0.0 : (m.offsetMs + scene.leadMs) * 0.001 * sr;
             dL = dR = base + offset;
-            if (fromMono && m.panOn && m.timeDifference && e[0].valid && e[0].reliable && e[2].valid && e[2].reliable)
+            if (! a.manual && fromMono && m.panOn && m.timeDifference && e[0].valid && e[0].reliable && e[2].valid && e[2].reliable)
             {
                 dL = offset - e[0].delaySamples; // each side lined up on its own main microphone
                 dR = offset - e[2].delaySamples;
@@ -609,7 +641,8 @@ void Hub::recomputeOne (int slot)
             a.linedUp = true;
         }
 
-        if (m.polarityOn && known && ref >= 0 && e[ref].polarity < 0)
+        const bool measuredPolarity = ! a.manual || a.hasAuto; // by hand with nothing measured: no polarity to speak of
+        if (m.polarityOn && known && measuredPolarity && ref >= 0 && e[ref].polarity < 0)
             a.polarity = -1;
         if (m.polarityOn && m.flip) // the polarity switch bypasses the whole function, the flip by hand included
             a.polarity = -a.polarity;
@@ -632,7 +665,7 @@ void Hub::recomputeOne (int slot)
         }
 
         // The phase left once the delay is set, as it stands against the delay actually in use.
-        const bool haveCurve = known && ref >= 0 && res.curve[ref].valid;
+        const bool haveCurve = known && measuredPolarity && ref >= 0 && res.curve[ref].valid;
         float seen[kFineBands] {}, seenTrust[kFineBands] {}, trim[kFineBands] {};
         for (int b = 0; b < kFineBands; ++b) // a linked pair shares its refinement too
             trim[b] = partner >= 0 ? 0.5f * (res.phaseTrim[b] + slots[(size_t) partner].results.phaseTrim[b]) : res.phaseTrim[b];
@@ -885,16 +918,22 @@ void Hub::run()
 bool Hub::prepareFrame (double sr)
 {
     const int wanted = juce::nextPowerOfTwo ((int) (sr * 0.5));
-    if (wanted == frameSize)
+    if (wanted == frameSize && juce::exactlyEqual (sr, preparedRate))
         return false;
     frameSize = wanted;
+    preparedRate = sr;
     fft = std::make_unique<Fft> (frameSize);
     tgtSpectrum = std::make_unique<FrameSpectrum> (frameSize);
+    OnsetSpectrum probe;
+    probe.prepare (sr, frameSize);
+    onsetFft = std::make_unique<Fft> (probe.size());
     refSpectra.clear();
     frame.assign ((size_t) frameSize, 0.0f);
     for (auto& s : slots)
     {
-        s.resetEstimators (frameSize);
+        s.onsets.reset();
+        s.onsetsRight.reset();
+        s.resetEstimators (frameSize, onsetFft->size());
         s.spectrum[0].reset();
         s.spectrum[1].reset();
     }
@@ -911,7 +950,7 @@ void Hub::analyse()
     if (resetRequested.exchange (false))
     {
         for (auto& s : slots)
-            s.resetEstimators (frameSize);
+            s.resetEstimators (frameSize, onsetFft != nullptr ? onsetFft->size() : 0);
         links.clear();
         framePos = -1;
     }
@@ -979,9 +1018,34 @@ void Hub::analyse()
         else
         {
             entry->ok = readFrame (slots[(size_t) refs.slot[r]], refs.channel[r], framePos, frameSize, frame.data());
-            if (entry->ok) entry->spectrum->compute (*fft, frame.data());
+            if (entry->ok)
+            {
+                entry->spectrum->compute (*fft, frame.data());
+                if (entry->onsets == nullptr)
+                {
+                    entry->onsets = std::make_unique<OnsetSpectrum>();
+                    entry->onsets->prepare (sr, frameSize);
+                }
+                entry->onsets->compute (*onsetFft, frame.data()); // its note attacks, from the same frame
+            }
         }
         return entry->ok ? entry->spectrum.get() : nullptr;
+    };
+    const auto refOnsets = [&] (const RefSet& refs, int r) -> const OnsetSpectrum*
+    {
+        const int key = refs.key (r);
+        for (auto& rs : refSpectra)
+            if (rs.key == key) return rs.ok && rs.onsets != nullptr ? rs.onsets.get() : nullptr;
+        return nullptr;
+    };
+    const auto ownOnsets = [&] (std::unique_ptr<OnsetSpectrum>& o) -> OnsetSpectrum&
+    {
+        if (o == nullptr)
+        {
+            o = std::make_unique<OnsetSpectrum>();
+            o->prepare (sr, frameSize);
+        }
+        return *o;
     };
 
     // Leave a little room so instances processed later in the host cycle have caught up.
@@ -1009,7 +1073,7 @@ void Hub::analyse()
             auto* spectrum0 = s.spectrum[0] != nullptr ? s.spectrum[0].get() : tgtSpectrum.get();
             auto* spectrum1 = s.spectrum[1] != nullptr ? s.spectrum[1].get() : tgtSpectrum.get();
 
-            bool haveTarget = false;
+            bool haveTarget = false, accepted[kNumRefs] {};
             for (int r = 0; r < kNumRefs; ++r)
             {
                 if (! has (r)) continue;
@@ -1021,9 +1085,11 @@ void Hub::analyse()
                 {
                     if (! readFrame (s, 0, framePos, frameSize, frame.data())) break;
                     spectrum0->compute (*fft, frame.data());
+                    ownOnsets (s.onsets).compute (*onsetFft, frame.data());
                     haveTarget = s.heard[0] = true;
                 }
-                changed |= s.estimator[r].accumulate (*ref, *spectrum0);
+                accepted[r] = s.estimator[r].accumulate (*ref, *spectrum0);
+                changed |= accepted[r];
             }
 
             // The same measurement restarted every few seconds, against the first main microphone:
@@ -1050,12 +1116,29 @@ void Hub::analyse()
             if (t.pair && haveTarget && readFrame (s, 1, framePos, frameSize, frame.data()))
             {
                 spectrum1->compute (*fft, frame.data());
+                ownOnsets (s.onsetsRight).compute (*onsetFft, frame.data());
+                s.onsets->add (*s.onsetsRight); // the attacks of the pair as a whole
                 s.heard[1] = true;
                 for (int r = 0; r < kNumRefs; ++r)
                     if (has (r))
                         if (auto* ref = refSpectrum (t.refs, r))
                             s.estimatorRight[r].accumulate (*ref, *spectrum1);
             }
+
+            // Its note attacks against those of each main microphone: where the sound arrives,
+            // which the waveform then refines.
+            if (haveTarget)
+                for (int r = 0; r < 3; ++r)
+                    if (accepted[r])
+                        if (auto* ref = refOnsets (t.refs, r))
+                        {
+                            if (s.onsetRef[r] != t.refs.key (r))
+                            {
+                                s.onset[r].reset (onsetFft->size(), s.onsets->decimation(), 60.0 / 343.0 * sr);
+                                s.onsetRef[r] = t.refs.key (r);
+                            }
+                            s.onset[r].accumulate (*onsetFft, scratch, *ref, *s.onsets, sr);
+                        }
         }
 
         // The microphones of a group against each other, everything they share and not only
@@ -1112,14 +1195,64 @@ void Hub::readout (const Target& t, double sr)
     DelayResult left[kNumRefs], right[kNumRefs];
     PhaseCurve curve[kNumRefs];
 
-    // 1. Candidate delays against every reference.
+    // 0. Where the note attacks arrive at each main microphone. A room blurs a distant
+    //    microphone's waveform long before it blurs the moment a note starts.
+    ArrivalResult attacks[3];
+    for (int r = 0; r < 3; ++r)
+        if (s.onsetRef[r] >= 0 && s.onset[r].frames() >= 8)
+            attacks[r] = s.onset[r].estimate (sr, range);
+
+    // 1. The delay against every reference: looked for where the attacks arrive when they are
+    //    heard, over the whole range when they are not.
+    const double reach = 0.0015 * sr;
+    bool confirmed[3] {};
+    const auto measure = [&] (const DelayEstimator& est, int r)
+    {
+        SearchRange focus = range;
+        double centre = 0.0;
+        int heard = 0;
+        bool sure = false;
+        for (int q = (r < 3 ? r : 0); q <= (r < 3 ? r : 2); ++q) // the sum of the array: wherever its members hear them
+            if (attacks[q].likely())
+            {
+                const double lag = attacks[q].found[0].lag;
+                focus.focusMin = heard == 0 ? lag - reach : juce::jmin (focus.focusMin, lag - reach);
+                focus.focusMax = heard == 0 ? lag + reach : juce::jmax (focus.focusMax, lag + reach);
+                centre += lag;
+                sure |= attacks[q].sure();
+                ++heard;
+            }
+        if (heard > 0)
+        {
+            // Told where to look, a peak needs less height to be believed; and a peak there is
+            // what turns a likely arrival into a known one. Where the attacks are sure and the
+            // waveform shows nothing, their own answer stands: coarser, and silent about polarity.
+            auto d = est.estimate (*fft, sr, scratch, focus);
+            const bool seen = d.valid && d.frames >= 3 && d.snr >= 5.0;
+            if (d.valid && (sure || seen))
+            {
+                d.focused = true;
+                d.reliable = d.frames >= 3;
+                if (! seen && d.snr < 4.5)
+                {
+                    d.coarse = true;
+                    d.delaySamples = centre / heard;
+                    d.polarity = 1;
+                    d.peaks[0] = { d.delaySamples, std::abs (d.peaks[0].value) };
+                }
+                if (r < 3) confirmed[r] |= seen;
+                return d;
+            }
+        }
+        return est.estimate (*fft, sr, scratch, range);
+    };
     for (int r = 0; r < kNumRefs; ++r)
     {
         if (s.estimatorRef[r] < 0 || s.estimator[r].frames() == 0)
             continue;
-        left[r] = s.estimator[r].estimate (*fft, sr, scratch, range);
+        left[r] = measure (s.estimator[r], r);
         if (t.pair && s.estimatorRight[r].frames() > 0)
-            right[r] = s.estimatorRight[r].estimate (*fft, sr, scratch, range);
+            right[r] = measure (s.estimatorRight[r], r);
         fresh[r] = true;
     }
 
@@ -1157,14 +1290,14 @@ void Hub::readout (const Target& t, double sr)
         auto& d = left[r];
         if (d.valid)
         {
-            d.delaySamples = s.estimator[r].refineDelay (sr, d.delaySamples, d.polarity);
+            if (! d.coarse) d.delaySamples = s.estimator[r].refineDelay (sr, d.delaySamples, d.polarity);
             d.peaks[0].lag = d.delaySamples;
             curve[r] = s.estimator[r].phaseCurve (sr, d.delaySamples, d.polarity);
         }
         auto& dr = right[r];
         if (dr.valid)
         {
-            dr.delaySamples = s.estimatorRight[r].refineDelay (sr, dr.delaySamples, dr.polarity);
+            if (! dr.coarse) dr.delaySamples = s.estimatorRight[r].refineDelay (sr, dr.delaySamples, dr.polarity);
             dr.peaks[0].lag = dr.delaySamples;
 
             // A stereo spot gets one filter for both capsules, so its own image is untouched:
@@ -1183,9 +1316,18 @@ void Hub::readout (const Target& t, double sr)
         }
     }
 
-    // 4. Which candidate makes the sum with the main array fullest, and is it worth it?
+    // 4. Which delay, among those the arrival allows, makes the sum with the main array fullest?
+    //    An arrival counts if the attacks are sure of it, or if the waveform confirmed it.
     Benefit best;
-    findBest (t, sr, left, right, best);
+    ArrivalResult believed[3];
+    for (int r = 0; r < 3; ++r)
+    {
+        believed[r] = attacks[r];
+        if (! attacks[r].sure() && ! (attacks[r].likely() && confirmed[r]))
+            believed[r].count = 0;
+        if (attacks[r].count > 0 && attacks[r].found[0].height > best.attacksScore) { best.attacksScore = attacks[r].found[0].height; best.attacksLag = attacks[r].found[0].lag; }
+    }
+    findBest (t, sr, left, right, believed, best);
 
     // 5. Does the delay hold through the passage? Spread of the short-term measurements (robust).
     int windows = (int) s.history.size();
@@ -1205,6 +1347,8 @@ void Hub::readout (const Target& t, double sr)
     const juce::ScopedLock l (stateLock);
     s.results.stabilityWindows = windows;
     s.results.stabilitySpread = spread;
+    for (int r = 0; r < 3; ++r)
+        s.results.attacks[r] = attacks[r];
     for (int r = 0; r < kNumRefs; ++r)
         if (fresh[r])
         {
@@ -1246,44 +1390,129 @@ double scoreWith (const std::vector<const DelayEstimator*>& judges, double sr, d
     return total / (double) judges.size();
 }
 
-/** A microphone on its own: the candidate with the most gain. A real polarity fault shows as a
-    large difference; a small one is two neighbouring ripples of the same correlation, and
-    flipping on that would do more harm than good. */
+/** A microphone on its own: among the delays its arrival allows, the one with the most gain. A
+    real polarity fault shows as a large difference; a small one is two neighbouring ripples of
+    the same correlation, and flipping on that would do more harm than good. */
 void chooseAlone (const std::vector<Candidate>& candidates, Benefit& best)
 {
-    Candidate normal { 0.0, 1, best.asRecordedDb }, inverted { 0.0, -1, -1000.0 };
+    const Candidate* normal = nullptr;
+    const Candidate* inverted = nullptr;
     for (auto& c : candidates)
     {
-        auto& into = c.polarity < 0 ? inverted : normal;
-        if (c.gainDb > into.gainDb) into = c;
+        auto*& into = c.polarity < 0 ? inverted : normal;
+        if (into == nullptr || c.score() > into->score()) into = &c;
     }
-    const auto& chosen = inverted.gainDb >= normal.gainDb + Benefit::polarityMarginDb ? inverted : normal;
-    best.lag = chosen.lag;
-    best.polarity = chosen.polarity;
-    best.gainDb = chosen.gainDb;
+    const auto* chosen = normal;
+    if (inverted != nullptr && (normal == nullptr || inverted->score() >= normal->score() + Benefit::polarityMarginDb))
+        chosen = inverted;
+    if (chosen == nullptr)
+        return;
+    best.lag = chosen->lag;
+    best.polarity = chosen->polarity;
+    best.gainDb = chosen->gainDb;
+    best.coarse = chosen->coarse;
 }
 }
 
-/** Tries every candidate delay on the yardstick that matters: how much fuller the sum of this
-    microphone and the main array gets. */
-void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* right, Benefit& best)
+/** Finds where the sound is known to arrive, then, among the delays that fit, the one that makes
+    the sum of this microphone and the main array fullest. */
+void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* right, const ArrivalResult* attacks, Benefit& best)
 {
     auto& s = slots[(size_t) t.slot];
     s.candidates.clear();
+    s.windows.clear();
     const auto judges = judgesFor (t);
     if (judges.empty())
         return;
 
-    const auto add = [&] (double lag, int polarity)
+    // Where does the sound arrive? Where the note attacks say, and where a waveform match stands
+    // clear on its own account. Delays are looked for there and nowhere else: far from any
+    // arrival, a gain of a fraction of a decibel is chance, not alignment.
+    const double reach = 0.0015 * sr;
+    const auto addWindow = [&] (double lag, double evidence, bool fine, bool clear)
+    {
+        for (auto& w : s.windows)
+            if (std::abs (w.lag - lag) <= reach)
+            {
+                if (evidence > w.evidence) { w.lag = lag; w.evidence = evidence; }
+                w.fine |= fine;
+                w.clear |= clear;
+                return;
+            }
+        s.windows.push_back ({ lag, reach, evidence, fine, clear });
+    };
+    for (int r = 0; r < 3; ++r)
+    {
+        const auto& a = attacks[r]; // only those believed are passed in
+        if (a.count == 0) continue;
+        best.attacksHeard = true;
+        for (int k = 0; k < a.count; ++k)
+            if (k == 0 || (a.sure (k) && a.found[k].height >= 0.5 * a.found[0].height))
+                addWindow (a.found[k].lag, a.found[k].height / 6.0, false, false);
+    }
+    for (auto* results : { left, right })
+        for (int r = 0; r < kNumRefs; ++r)
+        {
+            const auto& d = results[r];
+            if (! d.valid || ! d.reliable) continue;
+            for (int p = 0; p < juce::jmin (4, d.numPeaks); ++p)
+            {
+                // The tallest peak of a match that stands clear is an arrival. So is a lesser
+                // one, if it too stands clear of the floor by itself: the instrument under a
+                // louder spill, the direct sound before a louder reflection. Beside a match that
+                // was only found where the attacks pointed, a lesser peak has to be plain.
+                const double share = std::abs (d.peaks[p].value) / juce::jmax (1.0e-9f, std::abs (d.peaks[0].value));
+                const double height = d.snr * share;
+                if (d.coarse || (p > 0 && height < (d.focused ? 8.0 : 4.5))) continue;
+                addWindow (d.peaks[p].lag, juce::jmax (1.0, d.snr / 8.0) * share, true, height >= 8.0 || (p == 0 && d.clusterRatio >= DelayEstimator::clusterSure));
+            }
+        }
+
+    // A clear match in the correlation that weighs the spectrum as the sum does is an arrival
+    // too, even where the plain one shows no peak of its own.
+    const auto range = rangeFor (t.role, sr);
+    for (auto* j : judges)
+    {
+        Peak found[kMaxPeaks];
+        const int count = j->gainCandidates (*fft, sr, scratch, range, found, kMaxPeaks, 63.0, 4000.0, t.level);
+        for (int p = 0; p < count; ++p)
+            if (std::abs (found[p].value) >= 8.0f)
+                addWindow (found[p].lag, std::abs (found[p].value) / 8.0, true, true);
+    }
+    double mostEvidence = 1.0e-9;
+    for (auto& w : s.windows)
+    {
+        mostEvidence = juce::jmax (mostEvidence, w.evidence);
+        for (auto* results : { left, right }) // has the waveform anything exact to say there, and how clearly?
+            for (int r = 0; r < kNumRefs; ++r)
+                if (const auto& d = results[r]; d.valid && d.reliable && ! d.coarse && std::abs (d.delaySamples - w.lag) <= w.reach)
+                {
+                    w.fine = true;
+                    w.clear |= d.snr >= 8.0 || d.clusterRatio >= DelayEstimator::clusterSure;
+                }
+    }
+    const auto windowOf = [&] (double lag)
+    {
+        const Slot::Window* found = nullptr;
+        for (auto& w : s.windows)
+            if (std::abs (lag - w.lag) <= w.reach && (found == nullptr || w.evidence > found->evidence)) found = &w;
+        return found;
+    };
+
+    const auto add = [&] (double lag, int polarity, bool coarse = false, bool lesser = false)
     {
         const double gain = scoreWith (judges, sr, t.level, lag, polarity);
+        const auto* w = windowOf (lag);
+        if (w == nullptr || (! w->fine && ! coarse) || (lesser && ! w->clear))
+            return gain; // scored for the display, not offered
         for (auto& c : s.candidates)
             if (c.polarity == polarity && std::abs (c.lag - lag) < 2.0)
             {
-                if (gain > c.gainDb) { c.lag = lag; c.gainDb = gain; }
+                if (gain > c.gainDb) { c.lag = lag; c.gainDb = gain; c.coarse = coarse; }
                 return gain;
             }
-        s.candidates.push_back ({ lag, polarity, gain });
+        // A little in favour of the arrival the evidence points to most.
+        s.candidates.push_back ({ lag, polarity, gain, coarse, 0.5 * w->evidence / mostEvidence });
         return gain;
     };
 
@@ -1292,25 +1521,35 @@ void Hub::findBest (const Target& t, double sr, DelayResult* left, DelayResult* 
         for (int r = 0; r < kNumRefs; ++r)
             for (int p = 0; p < juce::jmin (4, results[r].numPeaks); ++p)
             {
+                // Of a faint match only the tallest peak is offered: between its lesser ones, a
+                // tenth of a decibel either way is noise.
                 auto& peak = results[r].peaks[p];
-                peak.gainDb = (float) add (peak.lag, peak.value < 0.0f ? -1 : 1);
+                peak.gainDb = (float) add (peak.lag, peak.value < 0.0f ? -1 : 1, false, p > 0);
             }
 
-    // ...and those of the correlation that follows the same yardstick: the delays most likely to
-    // make the sum fullest, whether or not the plain correlation shows a clear peak there.
-    const auto range = rangeFor (t.role, sr);
-    for (auto* j : judges)
+    // ...those of the correlation that follows the same yardstick, within each arrival; and, where
+    // the room leaves the waveform nothing exact to say, the arrival of the attacks itself.
+    for (const auto& w : std::vector<Slot::Window> (s.windows))
     {
-        Peak found[kMaxPeaks];
-        const int count = j->gainCandidates (*fft, sr, scratch, range, found, kMaxPeaks, 63.0, 4000.0, t.level);
-        for (int p = 0; p < count; ++p)
-            add (found[p].lag, found[p].value < 0.0f ? -1 : 1);
+        if (! w.fine)
+            add (w.lag, 1, true);
+        if (! w.clear) // a faint match: its own peaks are all it can be asked for
+            continue;
+        for (auto* j : judges)
+        {
+            Peak found[kMaxPeaks];
+            const SearchRange within { juce::jmax (range.minLag, w.lag - w.reach), juce::jmin (range.maxLag, w.lag + w.reach) };
+            const int count = j->gainCandidates (*fft, sr, scratch, within, found, 3, 63.0, 4000.0, t.level);
+            for (int p = 0; p < count; ++p)
+                add (found[p].lag, found[p].value < 0.0f ? -1 : 1);
+        }
     }
-    std::sort (s.candidates.begin(), s.candidates.end(), [] (const Candidate& a, const Candidate& b) { return a.gainDb > b.gainDb; });
+    std::sort (s.candidates.begin(), s.candidates.end(), [] (const Candidate& a, const Candidate& b) { return a.score() > b.score(); });
     if (s.candidates.size() > 10) s.candidates.resize (10);
 
     best.valid = true;
-    best.asRecordedDb = scoreWith (judges, sr, t.level, 0.0, 1);
+    best.asRecordedDb = best.gainDb = scoreWith (judges, sr, t.level, 0.0, 1);
+    best.measured = ! s.candidates.empty();
     chooseAlone (s.candidates, best);
     finishBenefit (t, sr, best);
 }
@@ -1395,8 +1634,9 @@ void Hub::jointSolve (double sr)
     {
         auto& s = slots[(size_t) t.slot];
         if (! s.active.load() || ! s.individual.valid) continue;
-        Member m { &t, { s.individual.lag, s.individual.polarity, s.individual.gainDb }, s.candidates, s.individual };
-        m.options.push_back ({ 0.0, 1, s.individual.asRecordedDb }); // leaving it alone is always an option
+        Member m { &t, { s.individual.lag, s.individual.polarity, s.individual.gainDb, s.individual.coarse }, s.candidates, s.individual };
+        if (m.options.empty()) // no arrival to line up on: it stays where it is, and the others reckon with that
+            m.options.push_back ({ 0.0, 1, s.individual.asRecordedDb });
         members.push_back (std::move (m));
     }
 
@@ -1429,7 +1669,7 @@ void Hub::jointSolve (double sr)
             double bestTotal = -1.0e9;
             for (auto& c : members[i].options)
             {
-                const double total = c.gainDb + withOthers (i, c) - (c.polarity < 0 ? Benefit::polarityMarginDb : 0.0);
+                const double total = c.score() + withOthers (i, c) - (c.polarity < 0 ? Benefit::polarityMarginDb : 0.0);
                 if (total > bestTotal) { bestTotal = total; members[i].pick = c; }
             }
         }
@@ -1441,6 +1681,7 @@ void Hub::jointSolve (double sr)
         b.lag = m.pick.lag;
         b.polarity = m.pick.polarity;
         b.gainDb = m.pick.gainDb;
+        b.coarse = m.pick.coarse;
         b.othersDb = withOthers (i, m.pick, &b.others);
 
         // As recorded: nobody in the group moved.
@@ -1824,7 +2065,7 @@ void saveResult (juce::ValueTree& t, const juce::String& k, const DelayResult& v
     t.setProperty ("valid" + k, v.valid, nullptr);         t.setProperty ("delay" + k, v.delaySamples, nullptr);
     t.setProperty ("polarity" + k, v.polarity, nullptr);   t.setProperty ("confidence" + k, v.confidence, nullptr);
     t.setProperty ("frames" + k, v.frames, nullptr);       t.setProperty ("reliable" + k, v.reliable, nullptr);
-    t.setProperty ("snr" + k, v.snr, nullptr);
+    t.setProperty ("snr" + k, v.snr, nullptr);              t.setProperty ("coarse" + k, v.coarse, nullptr);
     juce::StringArray peaks;
     for (int p = 0; p < v.numPeaks; ++p) { peaks.add (juce::String (v.peaks[p].lag, 3)); peaks.add (juce::String (v.peaks[p].value, 4)); }
     t.setProperty ("peaks" + k, peaks.joinIntoString (" "), nullptr);
@@ -1840,6 +2081,7 @@ DelayResult loadResult (const juce::ValueTree& t, const juce::String& k, bool ol
     v.frames = t.getProperty ("frames" + k, 0);
     v.reliable = t.getProperty ("reliable" + k, oldFormat && v.valid);
     v.snr = t.getProperty ("snr" + k, 0.0);
+    v.coarse = t.getProperty ("coarse" + k, false);
     const auto peaks = juce::StringArray::fromTokens (t.getProperty ("peaks" + k).toString(), " ", "");
     for (int p = 0; p < kMaxPeaks && p * 2 + 1 < peaks.size(); ++p)
         v.peaks[v.numPeaks++] = { peaks[p * 2].getDoubleValue(), peaks[p * 2 + 1].getFloatValue() };
@@ -1884,6 +2126,8 @@ juce::ValueTree Hub::saveInstance (int slot) const
     mic.setProperty ("colour", m.colour, nullptr);
     mic.setProperty ("enabled", m.enabled, nullptr); mic.setProperty ("flip", m.flip, nullptr);
     mic.setProperty ("rotationOn", m.rotationOn, nullptr);
+    mic.setProperty ("manualDelay", m.manualDelay, nullptr); mic.setProperty ("manualDelayMs", m.manualDelayMs, nullptr);
+    mic.setProperty ("phasePivot", m.phasePivotHz, nullptr);
     mic.setProperty ("mixLevel", m.mixLevelDb, nullptr);
     mic.setProperty ("uid", m.uid, nullptr);       mic.setProperty ("partner", m.partner, nullptr);
     t.addChild (mic, -1, nullptr);
@@ -1915,11 +2159,13 @@ juce::ValueTree Hub::saveInstance (int slot) const
     res.setProperty ("trim", pack (s.results.phaseTrim, kFineBands), nullptr);
     {
         const auto& b = s.results.best;
-        const float values[14] = { b.valid ? 1.0f : 0.0f, (float) b.lag, (float) b.polarity, (float) b.asRecordedDb, (float) b.gainDb,
+        const float values[22] = { b.valid ? 1.0f : 0.0f, (float) b.lag, (float) b.polarity, (float) b.asRecordedDb, (float) b.gainDb,
                                    (float) b.withRotationDb, (float) b.limitDb, (float) b.rotationDeg,
                                    (float) b.others, (float) b.othersAsRecordedDb, (float) b.othersDb,
-                                   b.firstValid ? 1.0f : 0.0f, (float) b.firstLag, (float) b.firstGainDb };
-        res.setProperty ("best", pack (values, 14), nullptr);
+                                   b.firstValid ? 1.0f : 0.0f, (float) b.firstLag, (float) b.firstGainDb,
+                                   b.measured ? 1.0f : 0.0f, b.coarse ? 1.0f : 0.0f, b.attacksHeard ? 1.0f : 0.0f,
+                                   (float) b.attacksLag, (float) b.attacksScore, (float) b.turnDeg, (float) b.turnPivotHz, (float) b.withTurnDb };
+        res.setProperty ("best", pack (values, 22), nullptr);
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -1994,6 +2240,8 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         m.colour = juce::jlimit (-1, 9, (int) mic.getProperty ("colour", -1));
         m.enabled = mic.getProperty ("enabled", true); m.flip = mic.getProperty ("flip", false);
         m.rotationOn = mic.getProperty ("rotationOn", true);
+        m.manualDelay = mic.getProperty ("manualDelay", false); m.manualDelayMs = mic.getProperty ("manualDelayMs", 0.0);
+        m.phasePivotHz = mic.getProperty ("phasePivot", 250.0);
         m.mixLevelDb = mic.getProperty ("mixLevel", 0.0);
 
         // Identity and link. A duplicated track arrives with a uid already in use: it keeps its
@@ -2049,12 +2297,22 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         r.stabilitySpread = res.getProperty ("stabilitySpread", 0.0);
         if (res.hasProperty ("best"))
         {
-            float v[14];
-            unpack (res.getProperty ("best").toString(), v, 14);
+            float v[22];
+            const auto stored = res.getProperty ("best").toString();
+            unpack (stored, v, 22);
+            v[20] = v[20] > 0.0f ? v[20] : 250.0f;
             r.best.others = (int) v[8]; r.best.othersAsRecordedDb = v[9]; r.best.othersDb = v[10];
             r.best.firstValid = v[11] > 0.5f; r.best.firstLag = v[12]; r.best.firstGainDb = v[13];
             r.best.valid = v[0] > 0.5f; r.best.lag = v[1]; r.best.polarity = v[2] < 0.0f ? -1 : 1;
             r.best.asRecordedDb = v[3]; r.best.gainDb = v[4]; r.best.withRotationDb = v[5]; r.best.limitDb = v[6]; r.best.rotationDeg = v[7];
+            r.best.measured = v[14] > 0.5f; r.best.coarse = v[15] > 0.5f; r.best.attacksHeard = v[16] > 0.5f;
+            r.best.attacksLag = v[17]; r.best.attacksScore = v[18];
+            r.best.turnDeg = v[19]; r.best.turnPivotHz = v[20]; r.best.withTurnDb = v[21];
+            // Sessions of earlier versions lined a microphone up only when it was worth it and its
+            // delay held through the passage: they keep sounding as they did until analysed again.
+            if (juce::StringArray::fromTokens (stored, " ", "").size() < 15)
+                r.best.measured = r.best.worthwhile() && (r.stabilityWindows < 3 || lastRate <= 0.0
+                                                          || 1000.0 * r.stabilitySpread / juce::jmax (1.0, s.sampleRate.load()) <= Benefit::steadyMs);
             for (int i = 0; i < kNumRefs; ++i)
             {
                 float gains[kMaxPeaks];

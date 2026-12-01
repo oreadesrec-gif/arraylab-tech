@@ -161,23 +161,31 @@ bool DelayEstimator::accumulate (const FrameSpectrum& ref, const FrameSpectrum& 
     return true;
 }
 
-DelayResult DelayEstimator::estimate (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& c,
-                                      SearchRange range, CorrelationCurve* curve, bool weighted) const
+bool DelayEstimator::correlation (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& c,
+                                  SearchRange range, bool weighted, Correlation& info) const
 {
-    DelayResult r;
-    r.frames = numFrames;
     if (numFrames == 0 || n == 0 || sxy.empty())
-        return r;
+        return false;
 
     const int kLo = std::max (1, (int) std::ceil (40.0 * n / sampleRate));
     const int kHi = std::min (n / 2 - 1, (int) std::floor (16000.0 * n / sampleRate));
     if (kHi <= kLo)
-        return r;
+        return false;
+    info.numBins = kHi - kLo + 1;
 
-    const int lo = (int) std::ceil (std::max (range.minLag, -(double) (n / 2 - 2)));
-    const int hi = (int) std::floor (std::min (range.maxLag, (double) (n / 2 - 2)));
+    const int lo = info.lo = (int) std::ceil (std::max (range.minLag, -(double) (n / 2 - 2)));
+    const int hi = info.hi = (int) std::floor (std::min (range.maxLag, (double) (n / 2 - 2)));
     if (hi < lo)
-        return r;
+        return false;
+    info.focusLo = lo;
+    info.focusHi = hi;
+    if (range.focused())
+    {
+        info.focusLo = std::max (lo, (int) std::ceil (range.focusMin));
+        info.focusHi = std::min (hi, (int) std::floor (range.focusMax));
+        if (info.focusHi < info.focusLo)
+            return false;
+    }
 
     // First pass: every frequency counts the same (SCOT).
     const auto correlate = [&] (const std::vector<float>* weight)
@@ -195,14 +203,53 @@ DelayResult DelayEstimator::estimate (const Fft& fft, double sampleRate, std::ve
     };
     correlate (nullptr);
 
+    // Where does the correlation gather most? Its energy over a millisecond and a half, against
+    // what that energy usually is over the range. One tall peak scores high; so does the spread
+    // of peaks a wide instrument leaves, which no single peak would show.
+    info.clusterLag = lo;
+    info.clusterRatio = 0.0;
+    const int half = std::max (2, (int) (0.00075 * sampleRate));
+    if (! range.focused() && hi - lo > 16 * half)
+    {
+        static thread_local std::vector<double> running, energy;
+        running.assign ((size_t) (hi - lo + 2), 0.0);
+        for (int i = lo; i <= hi; ++i)
+        {
+            const double v = c[(size_t) ((i + n) % n)].real();
+            running[(size_t) (i - lo + 1)] = running[(size_t) (i - lo)] + v * v;
+        }
+        energy.resize ((size_t) (hi - lo + 1));
+        int top = lo;
+        for (int i = lo; i <= hi; ++i)
+        {
+            const int a = std::max (lo, i - half), b = std::min (hi, i + half);
+            const double e = (running[(size_t) (b - lo + 1)] - running[(size_t) (a - lo)]) / (b - a + 1);
+            energy[(size_t) (i - lo)] = e;
+            if (e > energy[(size_t) (top - lo)]) top = i;
+        }
+        const double peak = energy[(size_t) (top - lo)];
+        std::nth_element (energy.begin(), energy.begin() + (long) energy.size() / 2, energy.end());
+        const double usual = energy[energy.size() / 2];
+        info.clusterRatio = usual > 0.0 ? peak / usual : 0.0;
+
+        double tallest = -1.0;
+        for (int i = std::max (lo, top - half); i <= std::min (hi, top + half); ++i)
+            if (const double v = std::abs ((double) c[(size_t) ((i + n) % n)].real()); v > tallest) { tallest = v; info.clusterLag = i; }
+        if (info.clusterRatio >= clusterSure) // look for the delay there, not at a stray peak elsewhere
+        {
+            info.focusLo = std::max (lo, info.clusterLag - 2 * half);
+            info.focusHi = std::min (hi, info.clusterLag + 2 * half);
+        }
+    }
+
     // Second pass. In a real room two microphones only resemble each other over part of the
     // spectrum, often the lows and mids; elsewhere the first pass adds nothing but noise.
     // Measure where they agree around the first answer, and let those frequencies decide.
     if (weighted)
     {
         double first = 0.0;
-        int firstLag = lo;
-        for (int i = lo; i <= hi; ++i)
+        int firstLag = info.focusLo;
+        for (int i = info.focusLo; i <= info.focusHi; ++i)
             if (const double v = std::abs ((double) c[(size_t) ((i + n) % n)].real()); v > first) { first = v; firstLag = i; }
 
         const int group = kGroup, numGroups = (n / 2) / group;
@@ -243,23 +290,40 @@ DelayResult DelayEstimator::estimate (const Fft& fft, double sampleRate, std::ve
             correlate (&weight);
         }
     }
+    return true;
+}
+
+DelayResult DelayEstimator::estimate (const Fft& fft, double sampleRate, std::vector<std::complex<float>>& c,
+                                      SearchRange range, CorrelationCurve* curve, bool weighted) const
+{
+    DelayResult r;
+    r.frames = numFrames;
+    Correlation info;
+    if (! correlation (fft, sampleRate, c, range, weighted, info))
+        return r;
+    const int lo = info.lo, hi = info.hi, numBins = info.numBins;
+    r.clusterLag = info.clusterLag;
+    r.clusterRatio = info.clusterRatio;
 
     const auto at = [&] (int lag) { return (double) c[(size_t) ((lag + n) % n)].real(); };
 
-    double best = 0.0;
-    int bestLag = lo;
-    for (int i = lo; i <= hi; ++i)
+    // The delay: the tallest peak where the sound is known to arrive, or anywhere if it is not.
+    double best = 0.0, tallest = 0.0;
+    int bestLag = info.focusLo;
+    for (int i = info.focusLo; i <= info.focusHi; ++i)
         if (const double v = std::abs (at (i)); v > best) { best = v; bestLag = i; }
     if (best <= 0.0)
         return r;
+    for (int i = lo; i <= hi; ++i)
+        tallest = std::max (tallest, std::abs (at (i)));
 
-    // Candidates: local maxima within reach of the best one, kept apart from each other.
+    // Candidates: local maxima within reach of the tallest, kept apart from each other.
     struct Candidate { int lag; double height; };
     std::vector<Candidate> found { { bestLag, best } };
     for (int i = lo; i <= hi; ++i)
     {
         const double v = std::abs (at (i));
-        if (i != bestLag && v >= 0.2 * best && v >= std::abs (at (i - 1)) && v > std::abs (at (i + 1)))
+        if (i != bestLag && v >= 0.2 * tallest && v >= std::abs (at (i - 1)) && v > std::abs (at (i + 1)))
             found.push_back ({ i, v });
     }
     std::sort (found.begin() + 1, found.end(), [] (const Candidate& a, const Candidate& b) { return a.height > b.height; });
@@ -289,9 +353,9 @@ DelayResult DelayEstimator::estimate (const Fft& fft, double sampleRate, std::ve
     r.valid = true;
     r.delaySamples = r.peaks[0].lag;
     r.polarity = r.peaks[0].value < 0.0f ? -1 : 1;
-    r.confidence = std::clamp (best * n / (2.0 * (kHi - kLo + 1)), 0.0, 1.0);
+    r.confidence = std::clamp (best * n / (2.0 * numBins), 0.0, 1.0);
     r.snr = floor > 0.0 ? best / floor : 0.0;
-    r.reliable = numFrames >= 3 && r.snr >= kReliableSnr;
+    r.reliable = numFrames >= 3 && (r.snr >= kReliableSnr || (! range.focused() && r.clusterRatio >= clusterSure));
 
     if (curve != nullptr)
     {
@@ -423,6 +487,14 @@ int DelayEstimator::gainCandidates (const Fft& fft, double sampleRate, std::vect
     }
     std::sort (all.begin(), all.end(), [] (const Candidate& a, const Candidate& b) { return a.height > b.height; });
 
+    // How far each stands above the floor of this correlation, where the range is wide enough to tell.
+    double floorSq = 0.0;
+    int floorCount = 0;
+    if (! all.empty())
+        for (int i = lo; i <= hi; ++i)
+            if (std::abs (i - all.front().lag) > 2 * kPeakSeparation) { floorSq += at (i) * at (i); ++floorCount; }
+    const double floor = floorCount > 32 ? std::sqrt (floorSq / floorCount) : 0.0;
+
     int count = 0;
     for (auto& cand : all)
     {
@@ -435,7 +507,7 @@ int DelayEstimator::gainCandidates (const Fft& fft, double sampleRate, std::vect
         const double a = sign * at (cand.lag - 1), b = sign * at (cand.lag), d = sign * at (cand.lag + 1);
         const double den = a - 2.0 * b + d;
         const double frac = std::abs (den) > 1e-20 ? std::clamp (0.5 * (a - d) / den, -0.5, 0.5) : 0.0;
-        found[count++] = { cand.lag + frac, (float) sign, 0.0f };
+        found[count++] = { cand.lag + frac, (float) (sign * (floor > 0.0 ? std::max (1.0e-3, cand.height / floor) : 1.0)), 0.0f };
     }
     return count;
 }
