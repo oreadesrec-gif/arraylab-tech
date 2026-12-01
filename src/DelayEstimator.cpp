@@ -209,7 +209,7 @@ bool DelayEstimator::correlation (const Fft& fft, double sampleRate, std::vector
     info.clusterLag = lo;
     info.clusterRatio = 0.0;
     const int half = std::max (2, (int) (0.00075 * sampleRate));
-    if (! range.focused() && hi - lo > 16 * half)
+    if (hi - lo > 16 * half)
     {
         static thread_local std::vector<double> running, energy;
         running.assign ((size_t) (hi - lo + 2), 0.0);
@@ -235,7 +235,7 @@ bool DelayEstimator::correlation (const Fft& fft, double sampleRate, std::vector
         double tallest = -1.0;
         for (int i = std::max (lo, top - half); i <= std::min (hi, top + half); ++i)
             if (const double v = std::abs ((double) c[(size_t) ((i + n) % n)].real()); v > tallest) { tallest = v; info.clusterLag = i; }
-        if (info.clusterRatio >= clusterSure) // look for the delay there, not at a stray peak elsewhere
+        if (! range.focused() && info.clusterRatio >= clusterSure) // look for the delay there, not at a stray peak elsewhere
         {
             info.focusLo = std::max (lo, info.clusterLag - 2 * half);
             info.focusHi = std::min (hi, info.clusterLag + 2 * half);

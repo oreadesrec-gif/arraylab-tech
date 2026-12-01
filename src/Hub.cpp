@@ -673,7 +673,8 @@ void Hub::recomputeOne (int slot)
         }
         a.ref = ref;
         if (! m.delayOn && a.hasAuto && ! a.manual)
-            a.note = "Its delay is switched off: it stays where it was recorded. The analysis reads " + juce::String (a.autoDelayMs, 2) + " ms.";
+            a.note = "Its delay is switched off: it stays where it was recorded. Its sound reaches it " + juce::String (std::abs (a.autoDelayMs), 2)
+                     + (a.autoDelayMs >= 0.0 ? " ms before" : " ms after") + " it reaches the main array.";
 
         if (m.delayOn && known)
         {
@@ -1333,7 +1334,7 @@ void Hub::readout (const Target& t, double sr)
     // 2. Polarity belongs to the microphone, not to the reference it is compared with.
     //    Where a weaker measurement disagrees with the clearest one, prefer a candidate
     //    of the agreeing polarity if there is one nearly as strong.
-    const auto agree = [] (DelayResult* results)
+    const auto agree = [reach] (DelayResult* results)
     {
         int clearest = -1;
         for (int r = 0; r < kNumRefs; ++r)
@@ -1345,7 +1346,8 @@ void Hub::readout (const Target& t, double sr)
             auto& d = results[r];
             if (! d.valid || d.polarity == results[clearest].polarity) continue;
             for (int p = 1; p < d.numPeaks; ++p)
-                if ((d.peaks[p].value < 0.0f ? -1 : 1) == results[clearest].polarity && std::abs (d.peaks[p].value) >= 0.7f * std::abs (d.peaks[0].value))
+                if ((d.peaks[p].value < 0.0f ? -1 : 1) == results[clearest].polarity && std::abs (d.peaks[p].value) >= 0.7f * std::abs (d.peaks[0].value)
+                    && std::abs (d.peaks[p].lag - d.peaks[0].lag) <= reach) // a ripple of the same arrival, not a peak elsewhere
                 {
                     std::swap (d.peaks[0], d.peaks[p]);
                     d.delaySamples = d.peaks[0].lag;
@@ -1405,6 +1407,11 @@ void Hub::readout (const Target& t, double sr)
         believed[r].anchor = attacks[r].sure();
         for (int q = 0; q < 3 && ! believed[r].anchor; ++q)
             believed[r].anchor = q != r && attacks[r].likely() && attacks[q].sure() && std::abs (attacks[q].found[0].lag - attacks[r].found[0].lag) <= reach;
+        // Or likely, and the waveform gathers at that very place: two readings that owe nothing to each other.
+        for (auto* results : { left, right })
+            for (int q = 0; q < kNumRefs && ! believed[r].anchor; ++q)
+                believed[r].anchor = attacks[r].likely() && results[q].valid && results[q].clusterRatio >= DelayEstimator::clusterSure
+                                     && std::abs (results[q].clusterLag - attacks[r].found[0].lag) <= 0.0004 * sr;
         if (believed[r].anchor && believed[r].count == 0)
             believed[r] = attacks[r], believed[r].anchor = true;
         if (attacks[r].count > 0 && attacks[r].found[0].height > best.attacksScore) { best.attacksScore = attacks[r].found[0].height; best.attacksLag = attacks[r].found[0].lag; }
