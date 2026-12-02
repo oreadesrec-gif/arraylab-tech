@@ -125,14 +125,20 @@ timeline reporting, latency changes) still needs confirming there.
 
 ## Install (Windows)
 
-Download [`Update-ArrayLab.bat`](https://github.com/oreadesrec-gif/arraylab-tech/releases/download/latest/Update-ArrayLab.bat)
-once and keep it. Close Pyramix, double-click it, accept the administrator
-prompt: it fetches the newest build and puts `ArrayLab.vst3` in
+The repository is private: downloads need you to be signed in to GitHub.
+
+Get `Update-ArrayLab.bat` once from the
+[latest build](https://github.com/oreadesrec-gif/arraylab-tech/releases/tag/latest)
+and keep it. Close Pyramix, double-click it, accept the administrator prompt:
+it fetches the newest build and puts `ArrayLab.vst3` in
 `C:\Program Files\Common Files\VST3\`. Run it again for each new version.
 
-By hand: download `ArrayLab-VST3-Windows.zip` from the
-[latest build](https://github.com/oreadesrec-gif/arraylab-tech/releases/tag/latest),
-unzip it into that folder, and rescan plugins in Pyramix.
+The first time, it offers to install GitHub's own tool (GitHub CLI) and opens
+the browser for you to sign in; after that it is a double-click.
+
+Without installing anything: download `ArrayLab-VST3-Windows.zip` from the same
+page, leave it in the same folder as `Update-ArrayLab.bat`, and double-click
+the `.bat`. It installs that zip, then removes it.
 
 ## Build locally
 

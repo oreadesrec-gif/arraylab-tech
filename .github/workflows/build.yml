@@ -2,6 +2,8 @@ name: Build
 
 on:
   push:
+    # branches only: a tag made for a release must not start a build
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -22,6 +24,8 @@ jobs:
         with:
           name: ArrayLab-VST3-Windows
           path: build/ArrayLab_artefacts/Release/VST3/
+          # the release below is what gets installed; this copy is only for looking into a build
+          retention-days: 3
       # A fixed download address for the newest build, used by Update-ArrayLab.bat.
       - name: Publish latest build
         if: github.ref == 'refs/heads/main'
@@ -40,8 +44,6 @@ jobs:
       - name: Check the updater
         if: github.ref == 'refs/heads/main'
         shell: pwsh
-        run: |
-          cmd /c Update-ArrayLab.bat "$env:RUNNER_TEMP\vst3test"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path "$env:RUNNER_TEMP\vst3test\ArrayLab.vst3\Contents")) { Write-Error "The updater did not install the plugin"; exit 1 }
-          Get-ChildItem "$env:RUNNER_TEMP\vst3test" -Recurse -File | Select-Object -ExpandProperty FullName
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/check-updater.ps1

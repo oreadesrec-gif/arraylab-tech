@@ -1,0 +1,2 @@
+# cmd.exe needs Windows line endings, whatever machine checks the file out
+*.bat text eol=crlf

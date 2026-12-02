@@ -1,0 +1,26 @@
+name: Updater
+
+# Update-ArrayLab.bat checked on its own, against the build already published:
+# a minute or two, without waiting for a build.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - Update-ArrayLab.bat
+      - tests/check-updater.ps1
+      - .github/workflows/updater.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the updater
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/check-updater.ps1
