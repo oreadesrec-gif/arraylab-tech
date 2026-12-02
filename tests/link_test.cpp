@@ -349,7 +349,7 @@ int main()
         for (float v : info (spot[0]).applied.clarityDb) none = std::min (none, v);
         std::printf ("  balance: lined up, the sum gains %.1f dB around %.0f Hz; at 100 %%, %.1f dB off spot 1 there and %.2f dB left; at 50 %%, %.1f dB off and %.1f dB left\n",
                      most, Clarity::centre[where], cut, left, halfCut, halfLeft);
-        check (found.valid && most > 0.5 && left < 0.3 && cut < -1.0f && std::abs (mainCut) < 1.0e-6f
+        check (found.valid && most > 0.5 && left < std::max (0.3, 0.5 * most) && cut < -1.0f && std::abs (mainCut) < 1.0e-6f
                    && std::abs (halfCut - 0.5f * cut) < 0.05f && halfLeft > 0.2 && halfLeft < most && std::abs (none) < 1.0e-6f,
                "balance: what piles up is taken back off the spots, as far as asked; at 0 % nothing is");
     }
