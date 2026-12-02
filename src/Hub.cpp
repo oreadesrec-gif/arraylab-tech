@@ -672,6 +672,8 @@ void Hub::recomputeOne (int slot)
                                : "Delay set by hand.";
         }
         a.ref = ref;
+        if (! m.delayOn && ref >= 0)
+            own[ref].shift = -res.vs[ref].delaySamples; // not delayed: the phase is read where it really is
         if (! m.delayOn && a.hasAuto && ! a.manual)
             a.note = "Its delay is switched off: it stays where it was recorded. Its sound reaches it " + juce::String (std::abs (a.autoDelayMs), 2)
                      + (a.autoDelayMs >= 0.0 ? " ms before" : " ms after") + " it reaches the main array.";
@@ -767,21 +769,26 @@ void Hub::recomputeOne (int slot)
 
         // Phase by frequency from the analysis. That filter's latency comes out of the alignment
         // delay (plus the session latency in full-resolution mode), so alignment is unchanged.
-        const bool byFrequency = m.phaseOn && m.delayOn && haveCurve;
+        // It needs no delay of the microphone's own: where there is none to work in (a second main
+        // pair, an ambience left where it was recorded), every other track is moved later by what
+        // the filter needs, as for a microphone that arrives after the main array.
+        const bool byFrequency = m.phaseOn && haveCurve;
         if (byFrequency)
         {
-            const int room = latency + (int) std::floor (shift + juce::jmin (dL, dR));
             const int most = latency > 0 ? latency : juce::nextPowerOfTwo ((int) (1024.0 * sr / 48000.0));
-            int half = 32;
-            while (half * 2 <= room && half * 2 <= most) half *= 2;
+            if (scene.allowAdvance)
+                advance = juce::jmax (advance, (double) (most / 2 - latency) - juce::jmin (dL, dR));
+            const int room = latency + (int) std::floor (shift + juce::jmin (dL, dR));
+            int length = 64;
+            while (length < 2 * most && length <= room) length *= 2; // the filter's own latency is half its length
             if (room >= 32)
             {
-                firLength = half * 2;
+                firLength = length;
                 phase = true;
                 correctionCurve (seen, seenTrust, trim, m.phaseAmount, m.phaseLowHz, m.phaseHighHz, a.correction);
             }
             else
-                a.note = "Too little delay to correct the phase by frequency in Live mode: use Full resolution (Session)";
+                a.note = "No room to correct the phase by frequency: allow \"Line up mics that arrive after the main array\" (Detail, Session), or use Full resolution.";
         }
     }
 
