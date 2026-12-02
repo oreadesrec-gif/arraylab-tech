@@ -28,7 +28,11 @@ void correctionCurve (const float* phase, const float* trust, const float* trim,
             weights += w;
         }
         const double smoothTrust = std::abs (sum) / weights, smoothPhase = smoothTrust > 1.0e-9 ? std::arg (sum) : 0.0;
-        correction[b] = (float) ((smoothPhase * smoothTrust + (trim != nullptr ? trim[b] : 0.0f)) * amount * range);
+        // Where the reading can be trusted the phase is taken out in full, not in part: half a
+        // correction leaves half the comb. Trust only decides where it fades to nothing.
+        double sure = std::clamp ((smoothTrust - 0.08) / 0.27, 0.0, 1.0);
+        sure = sure * sure * (3.0 - 2.0 * sure);
+        correction[b] = (float) ((smoothPhase * sure + (trim != nullptr ? trim[b] : 0.0f)) * amount * range);
     }
 }
 

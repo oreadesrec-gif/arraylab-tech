@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.3
+## Status: 1.4
 
 One instance per track, one shared window with four views.
 
@@ -85,6 +85,12 @@ One instance per track, one shared window with four views.
   stopped it looks for the stage that adds most together with the touch of
   delay that goes with it (a delay alone has already taken what a delay can),
   and offers it: one click uses it, and its bypass takes both out again.
+- **In phase together**: phase by frequency is worked out for all the
+  microphones of a group at once, band by band (1/12 octave). Every pair has
+  its say by what it shares: each microphone with the main array, and the
+  microphones between them, which on one instrument often share far more than
+  either does with a distant pair. Where a reading can be trusted the phase is
+  taken out in full. The Detail view shows the rotation applied, in degrees.
 - **Phase by frequency**: the measured phase per 1/12 octave, corrected with a
   filter, as much of it and over the range you choose. Live (the filter works
   inside the alignment delay, no latency) or Full resolution (every instance

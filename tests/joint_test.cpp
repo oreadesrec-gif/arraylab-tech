@@ -60,10 +60,24 @@ int main()
             fifthHigh[(size_t) i] = w2 - v;
         }
     }
+    // A sixth instrument with two microphones of its own, F and G. G's preamplifier turns the
+    // phase (60 degrees behind at 300 Hz, more above). Each could be put in phase with the main
+    // microphone on its own; what matters most is that the two, which share everything, end up
+    // in phase with each other.
+    std::vector<float> sixth ((size_t) total), sixthTurned;
+    {
+        float lp = 0.0f;
+        for (auto& x : sixth) { lp += 0.25f * (g (rng) - lp); x = lp; }
+        const auto stage = makePhaseTurn (-60.0, 300.0, sr);
+        PhaseTurnState state;
+        for (float v : sixth) sixthTurned.push_back (state.process (stage, v));
+    }
     const auto at = [&] (const std::vector<float>& v, int i) { return i >= 0 ? v[(size_t) (i % total)] : 0.0f; };
 
     FakePlayHead head;
-    ArrayLabProcessor mainMic, a, b, c, d, e;
+    ArrayLabProcessor mainMic, a, b, c, d, e, f, gm;
+    std::vector<float> heardF, heardG;
+    bool listening = false;
     auto& hub = mainMic.hub();
     const auto setUp = [&] (ArrayLabProcessor& p, const juce::String& name, Role role)
     {
@@ -82,7 +96,10 @@ int main()
     setUp (d, "D", Role::spot);
     setUp (e, "E", Role::spot);
     { auto m = hub.getMic (d.slot()); m.group = 1; hub.setMic (d.slot(), m); } // each on its own: not weighed against the others
-    { auto m = hub.getMic (e.slot()); m.group = 2; hub.setMic (e.slot(), m); auto sc = hub.getScene(); sc.numGroups = 3; hub.setScene (sc); }
+    setUp (f, "F", Role::spot);
+    setUp (gm, "G", Role::spot);
+    for (auto* p : { &f, &gm }) { auto m = hub.getMic (p->slot()); m.group = 3; m.strategy = Strategy::align; hub.setMic (p->slot(), m); }
+    { auto m = hub.getMic (e.slot()); m.group = 2; hub.setMic (e.slot(), m); auto sc = hub.getScene(); sc.numGroups = 4; hub.setScene (sc); }
     const auto info = [&] (ArrayLabProcessor& p)
     {
         for (auto& m : hub.snapshot()) if (m.index == p.slot()) return m;
@@ -103,12 +120,16 @@ int main()
                 p.processBlock (buf, midi);
             };
             feed (mainMic, [&] (int n) { return 0.2f * at (instrument, n - 500) + at (other, n) + 0.3f * at (third, n - 400) + 0.5f * at (third, n - 1100) + 0.8f * at (fourthAtMain, n - 300)
-                                               + 0.8f * (at (fifthLow, n) + at (fifthHigh, n - 240)); });
+                                               + 0.8f * (at (fifthLow, n) + at (fifthHigh, n - 240)) + 0.4f * at (sixth, n - 700); });
             feed (a, [&] (int n) { return at (instrument, n); });
             feed (b, [&] (int n) { return at (instrument, n - 10) + 0.5f * at (other, n - 50); });
             feed (c, [&] (int n) { return at (third, n); });
             feed (d, [&] (int n) { return at (fourth, n); });
             feed (e, [&] (int n) { return at (fifthLow, n) + at (fifthHigh, n); });
+            feed (f, [&] (int n) { return at (sixth, n); });
+            if (listening) for (int i = 0; i < block; ++i) heardF.push_back (buf.getSample (0, i));
+            feed (gm, [&] (int n) { return at (sixthTurned, n - 10); });
+            if (listening) for (int i = 0; i < block; ++i) heardG.push_back (buf.getSample (0, i));
             if ((cursor / block) % 2 == 0) juce::Thread::sleep (1);
         }
     };
@@ -204,6 +225,51 @@ int main()
         const auto again = treat (Strategy::automatic);
         check (again.applied.advised && std::abs (again.applied.delayLms) < 1.0e-9, "E: back to automatic, it is left as before");
     }
+    // F and G: phase by frequency, worked out for the two together. How alike they come out of
+    // the plugins (1: identical) says whether they will add or comb.
+    {
+        const auto alike = [&]
+        {
+            juce::Thread::sleep (500); // a new filter is prepared in the background
+            run (1.0);
+            heardF.clear(); heardG.clear();
+            listening = true; run (2.0); listening = false;
+            double xy = 0.0, xx = 0.0, yy = 0.0;
+            for (size_t i = 0; i < heardF.size(); ++i) { xy += (double) heardF[i] * heardG[i]; xx += (double) heardF[i] * heardF[i]; yy += (double) heardG[i] * heardG[i]; }
+            return xy / std::sqrt (xx * yy + 1.0e-30);
+        };
+        const double delayOnly = alike();
+        for (auto* p : { &f, &gm }) { auto m = hub.getMic (p->slot()); m.phaseOn = true; m.phaseHighHz = 8000.0; hub.setMic (p->slot(), m); }
+        const double inPhase = alike();
+        const auto rf = info (f), rg = info (gm);
+        const int at300 = (int) std::lround (bandPosition (300.0));
+        std::printf ("  F and G out of the plugins: alike by %.3f with their delays alone, %.3f with the phase by frequency (%d and %d taps). At 300 Hz F is turned by %+.0f deg, G by %+.0f deg.\n",
+                     delayOnly, inPhase, rf.applied.phaseTaps, rg.applied.phaseTaps, -rf.applied.correction[at300] * 180.0 / kPi, -rg.applied.correction[at300] * 180.0 / kPi);
+        // Out of the plugins, band by band: where G stands against F, and how alike the two are.
+        double furthest = 0.0, least = 1.0;
+        for (double hz : { 60.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0 })
+        {
+            std::complex<double> cross {}; double pf = 0.0, pg = 0.0;
+            for (int k = -8; k <= 8; ++k)
+            {
+                const double w = 2.0 * kPi * hz * (1.0 + 0.004 * k) / sr;
+                std::complex<double> x {}, y {};
+                for (size_t i = 0; i < heardF.size(); ++i) { const auto ph = std::polar (1.0, -w * (double) i); x += (double) heardF[i] * ph; y += (double) heardG[i] * ph; }
+                cross += y * std::conj (x); pf += std::norm (x); pg += std::norm (y);
+            }
+            const int band = (int) std::lround (bandPosition (hz));
+            const double apart = std::arg (cross) * 180.0 / kPi, same = std::abs (cross) / std::sqrt (pf * pg);
+            std::printf ("     %5.0f Hz: F turned %+4.0f deg, G %+4.0f deg; out of the plugins G stands %+3.0f deg against F, alike %.2f\n", hz,
+                         -rf.applied.correction[band] * 180.0 / kPi, -rg.applied.correction[band] * 180.0 / kPi, apart, same);
+            furthest = std::max (furthest, std::abs (apart));
+            least = std::min (least, same);
+        }
+        // (The test sound has an eighth of its power above 8 kHz, where nothing is corrected: the
+        // plain likeness cannot reach 1.)
+        check (rf.results.jointValid && rg.results.jointValid && rg.applied.phaseTaps > 0 && inPhase > delayOnly + 0.3 && furthest < 5.0 && least > 0.98,
+               "F and G: put in phase together, band by band, they come out alike from 60 Hz to 4 kHz");
+    }
+
     // The others are still lined up: the choice is made microphone by microphone.
     check (info (a).applied.inUse == Strategy::align && info (a).applied.linedUp && info (c).applied.linedUp, "the microphones a delay suits are lined up as before");
     return ok ? 0 : 1;

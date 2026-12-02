@@ -187,6 +187,11 @@ public:
     /** Direction of the leftover phase, weighted the same way: minus its angle is the best single rotation. */
     std::complex<double> sumVector (double sampleRate, double lag, int polarity, double lowHz = 63.0, double highHz = 4000.0, double level = 1.0) const;
 
+    /** What the two microphones share in each 1/12 octave once this one is moved by -lag and given
+        this polarity: a vector whose angle is the phase left over and whose length is how alike
+        they are there (0..1); and how many independent readings stand behind it. */
+    void coherence (double sampleRate, double lag, int polarity, std::complex<double>* gamma, double* averages) const { transfer (sampleRate, lag, polarity, gamma, averages); }
+
     int frames() const noexcept { return numFrames; }
     int skipped() const noexcept { return numSkipped; }
 

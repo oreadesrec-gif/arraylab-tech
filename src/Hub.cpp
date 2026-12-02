@@ -727,7 +727,9 @@ void Hub::recomputeOne (int slot)
         }
 
         // The phase left once the delay is set, as it stands against the delay actually in use.
-        const bool haveCurve = known && measuredPolarity && ref >= 0 && res.curve[ref].valid;
+        // Worked out for the group as a whole; with a reference chosen by hand, against that reference alone.
+        const bool together = byAnalysis && known && measuredPolarity && ref >= 0 && res.jointValid;
+        const bool haveCurve = known && measuredPolarity && ref >= 0 && (res.curve[ref].valid || together);
         float seen[kFineBands] {}, seenTrust[kFineBands] {}, trim[kFineBands] {};
         for (int b = 0; b < kFineBands; ++b) // a linked pair shares its refinement too
             trim[b] = partner >= 0 ? 0.5f * (res.phaseTrim[b] + slots[(size_t) partner].results.phaseTrim[b]) : res.phaseTrim[b];
@@ -743,11 +745,19 @@ void Hub::recomputeOne (int slot)
                 return std::polar ((double) mr.curve[ref].trust[b],
                                    wrapPhase (mr.curve[ref].phase[b] + flip + 2.0 * kPi * bandFrequency (b) * mine.shift / sr));
             };
-            const bool shared = partner >= 0 && slots[(size_t) partner].results.curve[ref].valid;
+            // The group's own answer, where there is one: what is to be taken out is the opposite of
+            // the turn it asks for, read against the delay and polarity really in use.
+            const auto standingTogether = [&] (const MicResults& mr, const Effective& mine, int b)
+            {
+                const double lagInUse = mine.shift + mr.vs[ref].delaySamples;
+                const double flip = e[ref].polarity != mr.jointPolarity ? kPi : 0.0;
+                return std::polar ((double) mr.jointHeld[b], wrapPhase (-mr.jointPhase[b] + flip + 2.0 * kPi * bandFrequency (b) * (lagInUse - mr.jointLag) / sr));
+            };
+            const bool shared = partner >= 0 && (together ? slots[(size_t) partner].results.jointValid : slots[(size_t) partner].results.curve[ref].valid);
             for (int b = 0; b < kFineBands; ++b)
             {
-                auto v = standing (res, own[ref], b);
-                if (shared) v = 0.5 * (v + standing (slots[(size_t) partner].results, other[ref], b));
+                auto v = together ? standingTogether (res, own[ref], b) : standing (res, own[ref], b);
+                if (shared) v = 0.5 * (v + (together ? standingTogether (slots[(size_t) partner].results, other[ref], b) : standing (slots[(size_t) partner].results, other[ref], b)));
                 seen[b] = (float) std::arg (v);
                 seenTrust[b] = (float) std::abs (v);
             }
@@ -2078,7 +2088,94 @@ void Hub::jointSolve (double sr, bool final)
         finishBenefit (*m.target, sr, b, final);
     }
 
+    // The phase by frequency, for each group as a whole. Every pair has its say in every band: a
+    // microphone and the main array, and two microphones between them, which on one instrument
+    // often share far more than either does with a distant pair.
+    struct Joint { bool valid = false; float phase[kFineBands] {}, held[kFineBands] {}; };
+    std::vector<Joint> joint (members.size());
+    if (final)
+    {
+        struct Reading { std::complex<double> gamma[kFineBands]; double averages[kFineBands]; };
+        static thread_local std::vector<Reading> readings;
+        for (int group = 0; group < kMaxGroups; ++group)
+        {
+            std::vector<size_t> in;
+            for (size_t i = 0; i < members.size(); ++i)
+                if (members[i].target->group == group && ! members[i].judges.empty()) in.push_back (i);
+            if (in.empty()) continue;
+
+            // Each pair's reading, at the delays and polarities retained.
+            struct Tie { int a, b; size_t first, count; };
+            std::vector<Tie> ties;
+            readings.clear();
+            for (size_t x = 0; x < in.size(); ++x)
+            {
+                const auto& m = members[in[x]];
+                ties.push_back ({ (int) x + 1, 0, readings.size(), m.judges.size() });
+                for (auto* j : m.judges)
+                {
+                    readings.emplace_back();
+                    j->coherence (sr, m.pick.lag, m.pick.polarity, readings.back().gamma, readings.back().averages);
+                }
+                for (size_t y = x + 1; y < in.size(); ++y)
+                {
+                    const auto& o = members[in[y]];
+                    Tie tie { (int) x + 1, (int) y + 1, readings.size(), 0 };
+                    for (auto& link : links)
+                    {
+                        if (link->est.frames() == 0) continue;
+                        const bool forward = link->a == m.target->slot && link->b == o.target->slot, backward = link->a == o.target->slot && link->b == m.target->slot;
+                        if (! forward && ! backward) continue;
+                        readings.emplace_back();
+                        link->est.coherence (sr, forward ? m.pick.lag - o.pick.lag : o.pick.lag - m.pick.lag, m.pick.polarity * o.pick.polarity,
+                                             readings.back().gamma, readings.back().averages);
+                        if (backward) // read the other way round: turn it about
+                            for (auto& g : readings.back().gamma) g = std::conj (g);
+                        ++tie.count;
+                    }
+                    if (tie.count > 0) ties.push_back (tie);
+                }
+            }
+
+            std::vector<PhaseEdge> edges (ties.size());
+            std::vector<double> rotation (in.size() + 1), held (in.size() + 1);
+            for (int b = 0; b < kFineBands; ++b)
+            {
+                if (bandFrequency (b) < 40.0 || bandFrequency (b) > 16000.0) continue;
+                for (size_t e = 0; e < ties.size(); ++e)
+                {
+                    std::complex<double> value {};
+                    double sure = 0.0;
+                    for (size_t r = ties[e].first; r < ties[e].first + ties[e].count; ++r)
+                    {
+                        const double trust = phaseTrust (std::abs (readings[r].gamma[b]), readings[r].averages[b]);
+                        value += readings[r].gamma[b] * trust;
+                        sure += trust;
+                    }
+                    edges[e] = { ties[e].a, ties[e].b, value / (double) ties[e].count, sure / (double) ties[e].count };
+                }
+                synchronisePhase ((int) in.size() + 1, edges.data(), (int) edges.size(), rotation.data(), held.data());
+                for (size_t x = 0; x < in.size(); ++x)
+                {
+                    joint[in[x]].valid = true;
+                    joint[in[x]].phase[b] = (float) rotation[x + 1];
+                    joint[in[x]].held[b] = (float) held[x + 1];
+                }
+            }
+        }
+    }
+
     const juce::ScopedLock l (stateLock);
+    for (size_t i = 0; i < members.size(); ++i)
+        if (joint[i].valid)
+        {
+            auto& results = slots[(size_t) members[i].target->slot].results;
+            results.jointValid = true;
+            std::copy (joint[i].phase, joint[i].phase + kFineBands, results.jointPhase);
+            std::copy (joint[i].held, joint[i].held + kFineBands, results.jointHeld);
+            results.jointLag = members[i].pick.lag;
+            results.jointPolarity = members[i].pick.polarity;
+        }
     for (auto& m : members)
     {
         auto& results = slots[(size_t) m.target->slot].results;
@@ -2725,6 +2822,13 @@ juce::ValueTree Hub::saveInstance (int slot) const
                                  (float) b.behind.turnDeg, (float) b.behind.turnPivotHz, (float) b.behind.withTurnDb };
         res.setProperty ("alts", pack (alts, 18), nullptr);
         res.setProperty ("repeats", pack (b.repeats, Clarity::numBands), nullptr);
+        if (s.results.jointValid)
+        {
+            res.setProperty ("jointPhase", pack (s.results.jointPhase, kFineBands), nullptr);
+            res.setProperty ("jointHeld", pack (s.results.jointHeld, kFineBands), nullptr);
+            res.setProperty ("jointLag", s.results.jointLag, nullptr);
+            res.setProperty ("jointPolarity", s.results.jointPolarity, nullptr);
+        }
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -2873,6 +2977,14 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
             r.best.turnDeg = v[19]; r.best.turnPivotHz = v[20]; r.best.withTurnDb = v[21]; r.best.turnShift = v[22];
             r.best.onAttacks = v[23] > 0.5f; r.best.flippedDb = v[24];
             unpack (res.getProperty ("repeats").toString(), r.best.repeats, Clarity::numBands);
+            if (res.hasProperty ("jointPhase"))
+            {
+                r.jointValid = true;
+                unpack (res.getProperty ("jointPhase").toString(), r.jointPhase, kFineBands);
+                unpack (res.getProperty ("jointHeld").toString(), r.jointHeld, kFineBands);
+                r.jointLag = res.getProperty ("jointLag", 0.0);
+                r.jointPolarity = (int) res.getProperty ("jointPolarity", 1) < 0 ? -1 : 1;
+            }
             if (res.hasProperty ("alts"))
             {
                 float w[18];

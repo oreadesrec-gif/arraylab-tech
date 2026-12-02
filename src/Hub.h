@@ -5,6 +5,7 @@
 #include "Onset.h"
 #include "PhaseTurn.h"
 #include "Clarity.h"
+#include "PhaseSync.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -166,6 +167,13 @@ struct MicResults
     PhaseCurve curve[kNumRefs];
     ZoneDelays zones[kNumRefs];
     float phaseTrim[kFineBands] {};     // extra phase found by refining against the whole sum
+    // The phase by frequency worked out for the group as a whole: what to turn this microphone by
+    // in each band so that all of them together add up fullest (see synchronisePhase), how firmly
+    // that is held, and the delay and polarity it stands against.
+    bool jointValid = false;
+    float jointPhase[kFineBands] {}, jointHeld[kFineBands] {};
+    double jointLag = 0.0;
+    int jointPolarity = 1;
     int stabilityWindows = 0;           // the delay re-measured on successive stretches of music...
     double stabilitySpread = 0.0;       // ...and how much it moved between them, in samples
 

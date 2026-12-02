@@ -5,6 +5,7 @@
 #include "PhaseFir.h"
 #include "PhaseTurn.h"
 #include "Clarity.h"
+#include "PhaseSync.h"
 #include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
@@ -541,6 +542,32 @@ static bool turnCase()
                    atPivot, top, bottom, g1, lagging);
 }
 
+// Several microphones put in phase together, one band of them. What two spots share with each
+// other counts as much as what each shares with the reference.
+static bool togetherCase()
+{
+    const auto deg = [] (double d) { return d * kPi / 180.0; };
+    double turn[3], held[3];
+    // Mic 1 stands 30 degrees ahead of the reference. Mic 2 is barely heard by the reference
+    // (and what little is read there is wrong by 60 degrees), but stands 50 degrees ahead of mic 1.
+    const PhaseEdge chain[3] = { { 1, 0, std::polar (0.9, deg (30.0)), 1.0 }, { 2, 1, std::polar (0.9, deg (50.0)), 1.0 }, { 2, 0, std::polar (0.03, deg (140.0)), 0.2 } };
+    synchronisePhase (3, chain, 3, turn, held);
+    const double one = turn[1] / deg (1.0), two = turn[2] / deg (1.0);
+    // Two microphones tied to each other only: each goes half of the way.
+    const PhaseEdge loose[1] = { { 1, 2, std::polar (1.0, deg (40.0)), 1.0 } };
+    double free[3], freeHeld[3];
+    synchronisePhase (3, loose, 1, free, freeHeld);
+    // Three readings that cannot all be true (round the triangle they do not add up to nothing):
+    // the microphones are held less firmly.
+    const PhaseEdge torn[3] = { { 1, 0, std::polar (0.5, deg (90.0)), 1.0 }, { 2, 0, std::polar (0.5, 0.0), 1.0 }, { 1, 2, std::polar (0.5, deg (-90.0)), 1.0 } };
+    double pulled[3], pulledHeld[3];
+    synchronisePhase (3, torn, 3, pulled, pulledHeld);
+    const bool ok = std::abs (one + 30.0) < 3.0 && std::abs (two + 80.0) < 4.0 && held[1] > 0.95 && held[2] > 0.9
+                    && std::abs (free[1] / deg (1.0) + 20.0) < 1.0 && std::abs (free[2] / deg (1.0) - 20.0) < 1.0 && pulledHeld[1] < 0.8;
+    return report ("several microphones in phase together", ok, "turned by %.1f and %.1f deg (want -30 and -80), held %.2f and %.2f; tied to each other only: %.1f and %.1f; torn: held %.2f",
+                   one, two, held[1], held[2], free[1] / deg (1.0), free[2] / deg (1.0), pulledHeld[1]);
+}
+
 // Clarity's bands: the cut asked for where it is asked, nothing far from it.
 static bool clarityCase()
 {
@@ -583,5 +610,6 @@ int main()
     ok &= attacksCase (fft);
     ok &= turnCase();
     ok &= clarityCase();
+    ok &= togetherCase();
     return ok ? 0 : 1;
 }
