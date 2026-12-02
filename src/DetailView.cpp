@@ -238,7 +238,7 @@ void DetailView::paint (juce::Graphics& g)
     auto caption = juce::Rectangle<float> (12.0f, correlationArea.getBottom() + 26.0f, (float) getWidth() - 24.0f, 34.0f);
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.5f));
-    juce::String zoneText = "Bottom: phase left once the delay is set, by frequency. Grey: measured. Blue: with the phase turn and the correction by frequency. Green strip: how far each band is trusted.";
+    juce::String zoneText = "Bottom: phase against the main array, by frequency. Grey: measured, once the delay is set. Blue: after correction. Orange, dashed, with figures: the rotation applied. Green strip: trust.";
     g.drawText (zoneText, caption.removeFromTop (16.0f), juce::Justification::left, false);
     if (const auto& z = mic.results.zones[ref]; z.valid)
     {
@@ -321,13 +321,42 @@ void DetailView::paint (juce::Graphics& g)
     {
         g.setColour (ui::accent);
         g.strokePath (after, juce::PathStrokeType (2.0f));
+
+        // What is done to get there: the rotation applied at each frequency (the correction by
+        // frequency and the phase turn together), drawn in orange and written out octave by octave.
+        const auto applied = [&] (int b)
+        {
+            return wrapPhase (phaseTurnAt (stage, bandFrequency (b), sr) - (mic.applied.phaseTaps > 0 ? mic.applied.correction[b] : 0.0f));
+        };
+        juce::Path turned;
+        float last = 0.0f;
+        bool any = false;
+        for (int b = 0; b < kFineBands && bandFrequency (b) <= 0.47 * sr; ++b)
+        {
+            const float x = xOf (bandFrequency (b)), y = yOf (applied (b));
+            if (! any || std::abs (y - last) > plot.getHeight() * 0.5f) turned.startNewSubPath (x, y); else turned.lineTo (x, y);
+            last = y; any = true;
+        }
+        g.setColour (ui::warn);
+        const float dashes[2] = { 5.0f, 4.0f };
+        juce::Path dashed;
+        juce::PathStrokeType (1.5f).createDashedStroke (dashed, turned, dashes, 2);
+        g.fillPath (dashed);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        for (double f : { 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0 })
+        {
+            const int b = juce::jlimit (0, kFineBands - 1, (int) std::lround (bandPosition (f)));
+            const int degrees = juce::roundToInt (applied (b) * 180.0 / kPi);
+            g.drawText ((degrees > 0 ? "+" : "") + juce::String (degrees) + juce::String::fromUTF8 ("\xc2\xb0"),
+                        juce::Rectangle<float> (xOf (f) - 24.0f, plot.getY() + 3.0f, 48.0f, 14.0f), juce::Justification::centred, false);
+        }
     }
     else
     {
         g.setColour (ui::dim);
         g.setFont (juce::FontOptions (12.0f));
         g.drawText (mic.applied.ref != ref ? "Not the reference in use: shown for comparison only."
-                                           : "No phase correction in use. A phase turn, or phase by frequency, would show here in blue.",
+                                           : "No phase correction in use: press Freq on this microphone's strip to correct the phase by frequency.",
                     plot.reduced (10.0f, 6.0f).removeFromTop (16.0f), juce::Justification::right, false);
     }
 }
