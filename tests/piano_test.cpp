@@ -130,7 +130,7 @@ int main (int argc, char** argv)
             feed (closePair, scene.signal[0], &scene.signal[1]);
             feed (tail, scene.signal[2], nullptr);
             feed (stranger, elsewhere.signal[0], nullptr);
-            juce::Thread::sleep (1);
+            juce::Thread::sleep (2); // five times faster than a session plays: fast, yet slow enough for the analysis to hear all of it
         }
     };
 
@@ -218,6 +218,33 @@ int main (int argc, char** argv)
         hub.startAnalysis();
         play (loud);
         hub.stopAnalysis();
+    }
+
+    // Lined up, the close microphones pile up on the main pair where they are like it: the cuts
+    // that keep the balance of the sum fall on them and not on the stranger, bring every register
+    // back to what the top of the spectrum adds up to, and go when the balance is set to nothing.
+    {
+        const auto found = hub.getBalance();
+        const auto close = info (closePair), strange = info (stranger);
+        double most = 0.0, left = 0.0;
+        float closeCut = 0.0f, strangerCut = 0.0f;
+        for (int c = 0; c < Clarity::numBands; ++c)
+        {
+            most = std::max (most, found.before[c]);
+            left = std::max (left, found.after[c]);
+            closeCut = std::min (closeCut, close.applied.clarityDb[c]);
+            strangerCut = std::min (strangerCut, strange.applied.clarityDb[c]);
+        }
+        std::printf ("  balance: lined up, the sum piles up by as much as %.1f dB in a register; with the cuts %.2f dB. Close pair down to %.1f dB, stranger %.1f dB\n",
+                     most, left, closeCut, strangerCut);
+        // (Here the microphones are as alike at the top as at the bottom: little piles up. What must hold is that nothing is left over, and nothing taken off the stranger.)
+        check (found.valid && left < 0.3 && strangerCut > -0.3f, "balance: no register is left adding up more than the top does, and the stranger is not touched");
+        { auto sc = hub.getScene(); sc.balance = 0.0; hub.setScene (sc); }
+        float any = 0.0f;
+        for (float v : info (closePair).applied.clarityDb) any = std::min (any, v);
+        const auto off = hub.getBalance();
+        check (std::abs (any) < 1.0e-6f && std::abs (off.after[1] - off.before[1]) < 1.0e-9, "balance at 0 %: nothing is taken off, the sum is as full as lining up makes it");
+        { auto sc = hub.getScene(); sc.balance = 1.0; hub.setScene (sc); }
     }
 
     // The delay stays the user's to set.

@@ -6,6 +6,7 @@
 #include "PhaseTurn.h"
 #include "Clarity.h"
 #include "PhaseSync.h"
+#include "SumModel.h"
 #include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
@@ -571,7 +572,7 @@ static bool togetherCase()
 // Clarity's bands: the cut asked for where it is asked, nothing far from it.
 static bool clarityCase()
 {
-    const float cuts[Clarity::numBands] = { -6.0f, 0.0f, 0.0f, -4.0f, 0.0f };
+    const float cuts[Clarity::numBands] = { -6.0f, 0.0f, 0.0f, 0.0f, -4.0f, 0.0f };
     const auto db = [&] (double hz) { return 20.0 * std::log10 (std::abs (Clarity::response (cuts, hz, kRate))); };
     // Through the filter itself, as the audio goes.
     const auto section = Clarity::section (0, -6.0, kRate);
@@ -581,6 +582,198 @@ static bool clarityCase()
     const double heard = 10.0 * std::log10 (out / in);
     const bool ok = std::abs (db (40.0) + 6.0) < 0.5 && std::abs (db (1000.0) + 4.0) < 0.6 && std::abs (db (8000.0)) < 0.3 && std::abs (db (350.0)) < 1.6 && std::abs (heard + 6.0) < 0.5;
     return report ("clarity bands", ok, "%.1f dB at 40 Hz (%.1f through the filter), %.1f at 350 Hz, %.1f at 1 kHz, %.1f at 8 kHz", db (40.0), heard, db (350.0), db (1000.0), db (8000.0));
+}
+
+
+// The sum as a whole: a main microphone, a microphone that hears the same instrument 300 samples
+// earlier and is like it in the lows only, and a stranger. What the model says of their sum is
+// checked against the sum itself; then the cuts that keep its balance, and the phase by frequency.
+static bool sumCase (const Fft& fft)
+{
+    const int len = (int) (kRate * 30.0);
+    const auto source = programme (len, 211), room = programme (len, 212), other = programme (len, 213), own = programme (len, 214);
+    const auto lows = [] (const std::vector<float>& x)
+    {
+        auto y = x;
+        const float k = (float) (1.0 - std::exp (-2.0 * kPi * 400.0 / kRate));
+        for (int pass = 0; pass < 2; ++pass) { float lp = 0.0f; for (auto& v : y) { lp += k * (v - lp); v = lp; } }
+        return y;
+    };
+    const auto early = delayed (source, -300.0);
+    const auto earlyLows = lows (early), ownLows = lows (own);
+    std::vector<float> mainMic ((size_t) len), close ((size_t) len);
+    for (int i = 0; i < len; ++i)
+    {
+        mainMic[(size_t) i] = source[(size_t) i] + 0.7f * room[(size_t) i];
+        close[(size_t) i] = earlyLows[(size_t) i] + (own[(size_t) i] - ownLows[(size_t) i]); // the instrument's lows, highs of its own
+    }
+    const std::vector<float>* signal[3] = { &mainMic, &close, &other };
+
+    SumModel model;
+    model.reset (kFrame, kRate);
+    FrameSpectrum spectrum[3] { FrameSpectrum (kFrame), FrameSpectrum (kFrame), FrameSpectrum (kFrame) };
+    const FrameSpectrum* spectra[3] = { &spectrum[0], &spectrum[1], &spectrum[2] };
+    int channel[3];
+    for (int c = 0; c < 3; ++c) channel[c] = model.index (c * 2);
+    for (int p = 0; p + kFrame <= len; p += kHop)
+    {
+        for (int c = 0; c < 3; ++c) spectrum[c].compute (fft, signal[c]->data() + p);
+        model.accumulate (channel, spectra, 3);
+    }
+
+    // The main microphone untouched, the close one delayed to it, the stranger where it is.
+    std::vector<SumPath> way (3);
+    for (int c = 0; c < 3; ++c)
+    {
+        way[(size_t) c].channel = channel[c];
+        way[(size_t) c].mic = c - 1;
+        way[(size_t) c].before[0] = way[(size_t) c].after[0] = 1.0;
+    }
+    way[1].delay[0] = 300.0;
+    SumBands bands;
+    bands.build (model, way, kRate);
+
+    // 1. The sum as the model has it, against the sum itself.
+    std::vector<float> lined ((size_t) len), recorded ((size_t) len);
+    const auto closeLined = delayed (close, 300.0);
+    for (int i = 0; i < len; ++i)
+    {
+        lined[(size_t) i] = mainMic[(size_t) i] + closeLined[(size_t) i] + other[(size_t) i];
+        recorded[(size_t) i] = mainMic[(size_t) i] + close[(size_t) i] + other[(size_t) i];
+    }
+    double heard[2][kFineBands] {};
+    for (int which = 0; which < 2; ++which)
+        for (int p = 0; p + kFrame <= len; p += kHop)
+        {
+            spectrum[0].compute (fft, (which == 0 ? lined : recorded).data() + p);
+            for (int k = 1; k < model.bins(); ++k)
+                if (const int b = (int) std::lround (bandPosition (model.hz (k))); model.hz (k) >= 28.0 && b >= 0 && b < kFineBands)
+                    heard[which][b] += std::norm (spectrum[0].bins()[(size_t) k]);
+        }
+    const std::complex<double> ones[3] = { 1.0, 1.0, 1.0 };
+    double worst = 0.0;
+    for (double centre : { 125.0, 500.0, 2000.0 })
+    {
+        double said[2] {}, was[2] {};
+        for (int b = 0; b < kFineBands; ++b)
+            if (bands.has[b] && bandFrequency (b) >= centre / std::sqrt (2.0) && bandFrequency (b) < centre * std::sqrt (2.0))
+            {
+                said[0] += bands.power (b, ones); said[1] += bands.recorded[b];
+                was[0] += heard[0][b]; was[1] += heard[1][b];
+            }
+        // Same frames, same window: only the ratio of lined up to recorded is compared, register by register.
+        worst = std::max (worst, std::abs (10.0 * std::log10 ((said[0] / said[1]) / (was[0] / was[1]))));
+    }
+
+    // 2. Lined up, the lows pile up; the cuts take that back off the microphone that brings it, and leave the stranger alone.
+    const std::vector<bool> adjustable { true, true };
+    const std::vector<std::complex<double>> untouched ((size_t) (2 * kFineBands), { 1.0, 0.0 });
+    const std::vector<SumCuts> none (2);
+    std::vector<SumCuts> cuts, half;
+    double before[Clarity::numBands], after[Clarity::numBands], halfAfter[Clarity::numBands];
+    solveBalance (bands, 2, adjustable, untouched, none, kRate, 1.0, cuts, before, after);
+    solveBalance (bands, 2, adjustable, untouched, none, kRate, 0.5, half, nullptr, halfAfter);
+    double strangerMost = 0.0, left = 0.0;
+    for (int c = 0; c < Clarity::numBands; ++c) { strangerMost = std::max (strangerMost, (double) std::abs (cuts[1].db[c])); if (c <= 2) left = std::max (left, std::abs (after[c])); }
+
+    // 3. A microphone that hears the instrument through a stage turning its phase (90 degrees
+    //    behind at 300 Hz): the phase to take out is that stage's, and nothing is taken out of the stranger.
+    const auto stage = makePhaseTurn (-90.0, 300.0, kRate);
+    std::vector<float> turned ((size_t) len);
+    { PhaseTurnState state; for (int i = 0; i < len; ++i) turned[(size_t) i] = state.process (stage, early[(size_t) i]); }
+    SumModel second;
+    second.reset (kFrame, kRate);
+    const std::vector<float>* others[3] = { &mainMic, &turned, &other };
+    int chan[3];
+    for (int c = 0; c < 3; ++c) chan[c] = second.index (c);
+    for (int p = 0; p + kFrame <= len; p += kHop)
+    {
+        for (int c = 0; c < 3; ++c) spectrum[c].compute (fft, others[c]->data() + p);
+        second.accumulate (chan, spectra, 3);
+    }
+    std::vector<SumPath> again (3);
+    for (int c = 0; c < 3; ++c) { again[(size_t) c].channel = chan[c]; again[(size_t) c].mic = c - 1; again[(size_t) c].before[0] = again[(size_t) c].after[0] = 1.0; }
+    again[1].delay[0] = 300.0;
+    SumBands turnedBands;
+    turnedBands.build (second, again, kRate);
+    std::vector<SumTurn> turns;
+    solveSumPhase (turnedBands, 2, { true, true }, turns);
+    const int at300 = (int) std::lround (bandPosition (300.0));
+    const double found = turns[0].takeOut[at300] * 180.0 / kPi, wanted = phaseTurnAt (stage, 300.0, kRate) * 180.0 / kPi;
+    double strangerTurn = 0.0;
+    for (int b = 0; b < kFineBands; ++b) strangerTurn = std::max (strangerTurn, (double) std::abs (turns[1].takeOut[b]) * 180.0 / kPi);
+
+    // Two microphones as alike as can be, whose phase leaps from one twelfth of an octave to the
+    // next (80 degrees one way, then the other), as through a room: following that would be a
+    // filter that rings, and nothing is done. A phase that moves gently is followed.
+    const auto crafted = [] (bool leaping)
+    {
+        SumBands made;
+        made.paths = 2;
+        made.mic = { -1, 0 };
+        for (auto& t : made.treated) t.assign ((size_t) (kFineBands * 4), {});
+        for (int b = 12; b <= 96; ++b)
+        {
+            const double angle = (leaping ? (b % 2 == 0 ? 80.0 : -80.0) : 20.0 * (b - 54) / 12.0) * kPi / 180.0;
+            made.has[b] = true;
+            made.parts[b] = made.recorded[b] = 2.0;
+            made.treated[0][made.at (b, 0, 0)] = made.treated[0][made.at (b, 1, 1)] = 1.0;
+            made.treated[0][made.at (b, 1, 0)] = std::polar (0.9, angle);
+            made.treated[0][made.at (b, 0, 1)] = std::polar (0.9, -angle);
+        }
+        std::vector<SumTurn> found;
+        solveSumPhase (made, 1, { true }, found);
+        return found[0];
+    };
+    const auto leaping = crafted (true), gentle = crafted (false);
+    double leapMost = 0.0, gentleOff = 0.0;
+    for (int b = 24; b <= 84; ++b)
+    {
+        leapMost = std::max (leapMost, (double) std::abs (leaping.takeOut[b]) * 180.0 / kPi);
+        gentleOff = std::max (gentleOff, std::abs ((double) gentle.takeOut[b] * 180.0 / kPi - 20.0 * (b - 54) / 12.0));
+    }
+    // And a click through the filter of the gentle one stays a click: how long 90 % of it lasts
+    // between 400 Hz and 1.6 kHz, against the same click untouched.
+    const auto lasts = [&] (const float* correction)
+    {
+        std::vector<float> taps;
+        designPhaseFir (correction, kRate, 1024, taps);
+        Fft wide (8192);
+        std::vector<std::complex<float>> x (8192);
+        for (int i = 0; i < 1024; ++i) x[(size_t) (i + 2048)] = taps[(size_t) i];
+        wide.forward (x.data());
+        for (int k = 0; k < 8192; ++k)
+        {
+            const double hz = std::min (k, 8192 - k) * kRate / 8192.0;
+            x[(size_t) k] *= (float) (std::clamp ((hz - 360.0) / 40.0, 0.0, 1.0) * std::clamp ((1760.0 - hz) / 160.0, 0.0, 1.0));
+        }
+        wide.inverse (x.data());
+        double total = 0.0, run = 0.0;
+        for (auto& v : x) total += std::norm (v);
+        int from = 0, to = 0;
+        for (int i = 0; i < 8192; ++i)
+        {
+            run += std::norm (x[(size_t) i]);
+            if (run < 0.05 * total) from = i;
+            if (run < 0.95 * total) to = i;
+        }
+        return 1000.0 * (to - from) / kRate;
+    };
+    const float flat[kFineBands] {};
+    const double click = lasts (flat), through = lasts (gentle.takeOut);
+
+    const bool ok = worst < 0.25 && before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.2
+                    && std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > 0.3 && halfAfter[1] < before[1]
+                    && std::abs (found - wanted) < 12.0 && strangerTurn < 3.0 && leapMost < 3.0 && gentleOff < 6.0 && through < 1.15 * click;
+    report ("the sum, foretold", worst < 0.25, "what lining up does to the sum, by register: the model is within %.2f dB of the sum itself", worst);
+    report ("the sum, its balance kept", before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.2,
+            "lows pile up by %.1f dB: %.1f dB off the microphone that brings them, %.1f off the stranger, %.2f dB left", before[1], cuts[0].db[1], -strangerMost, left);
+    report ("the sum, half compensated", std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > 0.3 && halfAfter[1] < before[1],
+            "at 50 %%: %.1f dB off, %.1f dB of the %.1f left", half[0].db[1], halfAfter[1], before[1]);
+    report ("the sum, in phase", std::abs (found - wanted) < 12.0 && strangerTurn < 3.0, "a stage of %.0f deg at 300 Hz in a microphone's path: %.0f deg taken out of it; out of the stranger, %.1f",
+            wanted, found, strangerTurn);
+    return report ("the sum, unsmeared", leapMost < 3.0 && gentleOff < 6.0 && through < 1.15 * click,
+                   "a phase that leaps from band to band: %.1f deg followed; a gentle one: within %.1f deg, and a click lasts %.2f ms against %.2f", leapMost, gentleOff, through, click) && ok;
 }
 
 int main()
@@ -611,5 +804,6 @@ int main()
     ok &= turnCase();
     ok &= clarityCase();
     ok &= togetherCase();
+    ok &= sumCase (fft);
     return ok ? 0 : 1;
 }

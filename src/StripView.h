@@ -35,5 +35,7 @@ private:
     juce::Label leadLabel { {}, "The main array leads every lined-up mic by" };
     juce::Slider clarity { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     juce::Label clarityLabel { {}, "Clarity" };
+    juce::Slider balance { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    juce::Label balanceLabel { {}, "Balance" }, balanceSays;
     bool refreshing = false;
 };

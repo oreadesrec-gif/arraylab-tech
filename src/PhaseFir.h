@@ -11,6 +11,10 @@ void correctionCurve (const float* phase, const float* trust, const float* trim,
                       double amount, double lowHz, double highHz, float* correction);
 
 /** Response of the correction at `hz` (unit magnitude). */
+/** The same for a correction that is ready as it stands (see solveSumPhase): only how much of it
+    is wanted, and over what range, remain to be applied. */
+void shapeCorrection (const float* takeOut, const float* trim, double amount, double lowHz, double highHz, float* correction);
+
 std::complex<double> correctionResponse (const float* correction, double hz);
 
 /** Linear-phase-latency FIR that applies the correction. `length` must be a

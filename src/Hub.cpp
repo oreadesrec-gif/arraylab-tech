@@ -439,12 +439,19 @@ Hub::RefSet Hub::refsForGroup (int group, int* arrayGroup) const
 
 void Hub::recomputeAll()
 {
-    for (int pass = 0; pass < 2; ++pass)
+    // Once for the delays, and once more if the sum as a whole then asks for another phase or
+    // other cuts: those are worked out for the delays really in use.
+    for (int round = 0; round < 2; ++round)
     {
-        for (int i = 0; i < maxSlots; ++i)
-            if (slots[(size_t) i].active.load())
-                recomputeOne (i);
-        if (! updateShift())
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            for (int i = 0; i < maxSlots; ++i)
+                if (slots[(size_t) i].active.load())
+                    recomputeOne (i);
+            if (! updateShift())
+                break;
+        }
+        if (round > 0 || ! solveSum())
             break;
     }
 }
@@ -452,8 +459,164 @@ void Hub::recomputeAll()
 void Hub::recompute (int slot)
 {
     recomputeOne (slot);
-    if (updateShift())
+    if (updateShift() || solveSum())
         recomputeAll();
+}
+
+/** What one channel of a track sends to the left and right buses, as recorded and as treated.
+    A mono track is taken as panned to the centre by the mixer; the left and right microphones
+    of a main array, each to its own side. */
+static void busSends (bool monoOut, bool stereo, Role role, int ch, double bL, double bR, double gL, double gR, double xLR, double xRL,
+                      double* before, double* after)
+{
+    if (monoOut && (role == Role::mainL || role == Role::mainR))
+    {
+        const int side = role == Role::mainL ? 0 : 1;
+        before[side] = bL; after[side] = gL;
+        before[1 - side] = after[1 - side] = 0.0;
+    }
+    else if (monoOut)  { before[0] = before[1] = 0.70710678 * bL; after[0] = after[1] = 0.70710678 * gL; }
+    else if (stereo)   { before[0] = ch == 0 ? bL : 0.0; before[1] = ch == 1 ? bR : 0.0;
+                         after[0] = ch == 0 ? gL : xRL; after[1] = ch == 1 ? gR : xLR; }
+    else               { before[0] = bL; before[1] = bR; after[0] = gL; after[1] = gR; }
+}
+
+/** The sum of everything that reaches the mix, as the analysis heard it: from it, the phase by
+    frequency of every microphone that asks for one, and the cuts that keep the balance of the
+    recording. Returns true when what it decides has changed. */
+bool Hub::solveSum()
+{
+    const juce::ScopedLock ml (modelLock);
+    if (analysing.load() || sumModel.frames() < 8 || sumModel.channels() < 2)
+        return false;
+
+    // Every channel's way into the mix, exactly as the sum check adds them up.
+    std::vector<SumPath> way;
+    std::vector<int> micSlots;                       // the first slot of each microphone
+    int slotMic[maxSlots];
+    std::fill (std::begin (slotMic), std::end (slotMic), -1);
+    double sr = 0.0;
+    for (int i = 0; i < maxSlots; ++i)
+    {
+        auto& s = slots[(size_t) i];
+        if (! s.active.load() || s.numIn.load() > 2 || s.numOut.load() > 2) continue;
+        if (sr <= 0.0) sr = s.sampleRate.load();
+        const bool main = isMain (s.state.role);
+        if (! main && s.state.enabled && ! s.state.measureLocked)
+        {
+            // The two microphones of a linked pair are one: the same phase, the same cuts.
+            const int partner = partnerOf (i);
+            slotMic[i] = partner >= 0 && partner < i && slotMic[partner] >= 0 ? slotMic[partner] : (int) micSlots.size();
+            if (slotMic[i] == (int) micSlots.size()) micSlots.push_back (i);
+        }
+        const bool monoOut = s.numOut.load() == 1, stereo = s.numIn.load() == 2 && ! s.live.fromMono.load();
+        const double level = main ? 1.0 : juce::Decibels::decibelsToGain (s.state.mixLevelDb);
+        for (int ch = 0; ch < (stereo ? 2 : 1); ++ch)
+        {
+            SumPath p;
+            p.channel = sumModel.find (i * 2 + ch);
+            if (p.channel < 0) continue;
+            p.mic = slotMic[i];
+            busSends (monoOut, stereo, s.state.role, ch, s.live.bypassGainL.load(), s.live.bypassGainR.load(), s.live.gainL.load(), s.live.gainR.load(),
+                      s.live.crossLR.load(), s.live.crossRL.load(), p.before, p.after);
+            for (int bus = 0; bus < 2; ++bus) { p.before[bus] *= level; p.after[bus] *= level; }
+            p.delay[0] = s.alignL;
+            p.delay[1] = monoOut ? s.alignL : s.alignR;
+            p.stage = makePhaseTurn (s.live.turnDeg.load(), s.live.turnPivotHz.load(), s.sampleRate.load());
+            way.push_back (p);
+        }
+    }
+    const int numMics = (int) micSlots.size();
+    if (numMics == 0 || way.size() < 2 || sr <= 0.0)
+        return false;
+
+    juce::int64 signature = sumModel.frames();
+    const auto mix = [&] (double v) { signature = signature * 1000003 + (juce::int64) std::llround (v * 1.0e4); };
+    for (auto& p : way)
+    {
+        mix (p.channel); mix (p.mic); mix (p.stage.active ? 1.0 : 0.0); mix (p.stage.a); mix (p.stage.sign);
+        for (int bus = 0; bus < 2; ++bus) { mix (p.before[bus]); mix (p.after[bus]); mix (p.delay[bus]); }
+    }
+    if (signature != sumSignature)
+    {
+        sumBands.build (sumModel, way, sr);
+        sumSignature = signature;
+    }
+
+    // Phase by frequency, for those that ask for it; then as each will really carry it: over the
+    // range and by the amount asked, through a filter of the length it has room for. A short
+    // filter cannot follow the curve at the very bottom, and the cuts must reckon with what is
+    // really done, not with what was wished for.
+    std::vector<bool> corrected ((size_t) numMics), adjustable ((size_t) numMics, true);
+    std::vector<SumCuts> given ((size_t) numMics), cuts;
+    juce::int64 turning = signature;
+    const auto fold = [&] (double v) { turning = turning * 1000003 + (juce::int64) std::llround (v * 1.0e4); };
+    const auto lengthFor = [&] (const Slot& slot)
+    {
+        return slot.firLength > 0 ? slot.firLength : juce::nextPowerOfTwo ((int) (1024.0 * sr / 48000.0));
+    };
+    for (int m = 0; m < numMics; ++m)
+    {
+        const auto& slot = slots[(size_t) micSlots[(size_t) m]];
+        corrected[(size_t) m] = slot.state.phaseOn;
+        for (int c = 0; c < Clarity::numBands; ++c)
+            given[(size_t) m].db[c] = (float) (-scene.clarity * Clarity::mostDb * slot.results.best.repeats[c]);
+        fold (slot.state.phaseOn ? 1.0 : 0.0); fold (slot.state.phaseAmount); fold (slot.state.phaseLowHz); fold (slot.state.phaseHighHz); fold (lengthFor (slot));
+    }
+    if (turning != turnSignature || (int) sumTurns.size() != numMics)
+    {
+        solveSumPhase (sumBands, numMics, corrected, sumTurns);
+        sumCarried.assign ((size_t) (numMics * kFineBands), { 1.0, 0.0 });
+        std::vector<float> taps;
+        for (int m = 0; m < numMics; ++m)
+        {
+            if (! corrected[(size_t) m]) continue;
+            const auto& slot = slots[(size_t) micSlots[(size_t) m]];
+            float correction[kFineBands];
+            shapeCorrection (sumTurns[(size_t) m].takeOut, nullptr, slot.state.phaseAmount, slot.state.phaseLowHz, slot.state.phaseHighHz, correction);
+            const int length = lengthFor (slot);
+            designPhaseFir (correction, sr, length, taps);
+            for (int b = 0; b < kFineBands; ++b)
+            {
+                if (! sumBands.has[b]) continue;
+                const double w = 2.0 * kPi * bandFrequency (b) / sr;
+                std::complex<double> h {};
+                for (int i = 0; i < length; ++i) h += (double) taps[(size_t) i] * std::polar (1.0, -w * (i - length / 2)); // its own delay is taken out of the track's
+                sumCarried[(size_t) (m * kFineBands + b)] = h;
+            }
+        }
+        turnSignature = turning;
+    }
+    const auto& turns = sumTurns;
+
+    Balance balance;
+    balance.valid = true;
+    solveBalance (sumBands, numMics, adjustable, sumCarried, given, sr, scene.balance, cuts, balance.before, balance.after);
+    balanceData = balance;
+
+    bool changed = false;
+    for (int i = 0; i < maxSlots; ++i)
+    {
+        if (slotMic[i] < 0) continue;
+        auto& s = slots[(size_t) i];
+        auto& r = s.results;
+        const auto& turn = turns[(size_t) slotMic[i]];
+        const auto& cut = cuts[(size_t) slotMic[i]];
+        changed |= ! r.sumValid || std::abs (r.sumLag - s.alignL) > 1.0e-6;
+        for (int b = 0; b < kFineBands; ++b) changed |= std::abs (r.sumTakeOut[b] - turn.takeOut[b]) > 1.0e-4f;
+        for (int c = 0; c < Clarity::numBands; ++c) changed |= std::abs (r.balanceDb[c] - cut.db[c]) > 1.0e-3f;
+        r.sumValid = true;
+        r.sumLag = s.alignL;
+        std::copy (std::begin (turn.takeOut), std::end (turn.takeOut), r.sumTakeOut);
+        std::copy (std::begin (cut.db), std::end (cut.db), r.balanceDb);
+    }
+    return changed;
+}
+
+Hub::Balance Hub::getBalance() const
+{
+    const juce::ScopedLock l (stateLock);
+    return balanceData;
 }
 
 /** A microphone that arrives after the main array cannot be moved earlier, but every other track
@@ -788,7 +951,10 @@ void Hub::recomputeOne (int slot)
         // It needs no delay of the microphone's own: where there is none to work in (a second main
         // pair, an ambience left where it was recorded), every other track is moved later by what
         // the filter needs, as for a microphone that arrives after the main array.
-        const bool byFrequency = m.phaseOn && haveCurve;
+        // Worked out for the sum as a whole when the analysis has heard it (and for the delay
+        // really in use); from this microphone's own curve otherwise, as sessions of earlier versions do.
+        const bool sumReady = res.sumValid && m.enabled && std::abs (res.sumLag - dL) < 0.5;
+        const bool byFrequency = m.phaseOn && (haveCurve || sumReady);
         if (byFrequency)
         {
             const int most = latency > 0 ? latency : juce::nextPowerOfTwo ((int) (1024.0 * sr / 48000.0));
@@ -801,7 +967,8 @@ void Hub::recomputeOne (int slot)
             {
                 firLength = length;
                 phase = true;
-                correctionCurve (seen, seenTrust, trim, m.phaseAmount, m.phaseLowHz, m.phaseHighHz, a.correction);
+                if (sumReady) shapeCorrection (res.sumTakeOut, trim, m.phaseAmount, m.phaseLowHz, m.phaseHighHz, a.correction);
+                else          correctionCurve (seen, seenTrust, trim, m.phaseAmount, m.phaseLowHz, m.phaseHighHz, a.correction);
             }
             else
                 a.note = "No room to correct the phase by frequency: allow \"Line up mics that arrive after the main array\" (Detail, Session), or use Full resolution.";
@@ -864,7 +1031,9 @@ void Hub::recomputeOne (int slot)
     // Clarity: lightened where it repeats the main array, as far as the session asks.
     for (int c = 0; c < Clarity::numBands; ++c)
     {
-        a.clarityDb[c] = ! isMain (m.role) && m.enabled ? (float) (-scene.clarity * Clarity::mostDb * res.best.repeats[c]) : 0.0f;
+        // ...and where, lined up, it piles up on the others: the balance of the recording is kept.
+        a.clarityDb[c] = ! isMain (m.role) && m.enabled ? (float) juce::jmax (-18.0, -scene.clarity * Clarity::mostDb * res.best.repeats[c]
+                                                                                        + (double) res.balanceDb[c]) : 0.0f;
         s.live.clarityDb[c] = a.clarityDb[c];
         s.applied.clarityDb[c] = a.clarityDb[c];
     }
@@ -960,6 +1129,12 @@ void Hub::resetAnalysis()
         if (! s.state.measureLocked) // locked measurements survive a reset
             s.results = {};
     detailData = {};
+    {
+        const juce::ScopedLock ml (modelLock);
+        sumModel.reset (0, 0.0);
+        sumSignature = turnSignature = 0;
+        balanceData = {};
+    }
     analysedTime = 0.0;
     recomputeAll();
     ++changes;
@@ -1236,6 +1411,28 @@ void Hub::analyse()
             auto& b = slots[(size_t) link->b];
             if (a.heard[link->channel] && b.heard[link->channel] && a.spectrum[link->channel] != nullptr && b.spectrum[link->channel] != nullptr)
                 link->est.accumulate (*b.spectrum[link->channel], *a.spectrum[link->channel], false);
+        }
+
+        // And everything that reaches the mix against everything else: the sum as a whole.
+        {
+            const juce::ScopedLock ml (modelLock);
+            if (! sumModel.matches (frameSize, sr)) { sumModel.reset (frameSize, sr); sumSignature = 0; }
+            int channel[SumModel::maxChannels], present = 0;
+            const FrameSpectrum* spectra[SumModel::maxChannels];
+            const auto add = [&] (int key, const FrameSpectrum* spectrum)
+            {
+                if (present >= SumModel::maxChannels) return;
+                if (const int c = sumModel.index (key); c >= 0) { channel[present] = c; spectra[present++] = spectrum; }
+            };
+            for (auto& rs : refSpectra)
+                if (rs.ok && rs.key >= 0 && rs.key < 2 * maxSlots)
+                    add (rs.key, rs.spectrum.get());
+            for (auto& t : targets)
+                for (int ch = 0; ch < 2; ++ch)
+                    if (auto& s = slots[(size_t) t.slot]; s.heard[ch] && s.spectrum[ch] != nullptr)
+                        add (t.slot * 2 + ch, s.spectrum[ch].get());
+            if (present >= 2)
+                sumModel.accumulate (channel, spectra, present);
         }
         framePos += frameSize / 2;
         if (juce::Time::getMillisecondCounterHiRes() - began > 150.0)
@@ -1973,6 +2170,11 @@ void Hub::buildLinks()
         for (int slot : { link->a, link->b })
             if (auto& spectrum = slots[(size_t) slot].spectrum[link->channel]; spectrum == nullptr)
                 spectrum = std::make_unique<FrameSpectrum> (frameSize);
+    // Every microphone keeps its spectra for the frame: the sum as a whole is read from them.
+    for (auto& t : targets)
+        for (int ch = 0; ch < (t.pair ? 2 : 1); ++ch)
+            if (auto& spectrum = slots[(size_t) t.slot].spectrum[ch]; spectrum == nullptr)
+                spectrum = std::make_unique<FrameSpectrum> (frameSize);
 }
 
 /** The delays are chosen for the group as a whole. Each microphone has its candidates; a choice
@@ -2425,19 +2627,8 @@ void Hub::check()
             const auto& x = tgtSpectrum->bins();
 
             // What this channel sends to the left and right buses, bypassed and corrected.
-            // A mono track is taken as panned to the centre by the mixer; the left and right
-            // microphones of a main array, each to its own side.
             double beforeGain[2], afterGain[2];
-            if (e.monoOut && (e.role == Role::mainL || e.role == Role::mainR))
-            {
-                const int side = e.role == Role::mainL ? 0 : 1;
-                beforeGain[side] = e.bL; afterGain[side] = e.gL;
-                beforeGain[1 - side] = afterGain[1 - side] = 0.0;
-            }
-            else if (e.monoOut)  { beforeGain[0] = beforeGain[1] = 0.70710678 * e.bL; afterGain[0] = afterGain[1] = 0.70710678 * e.gL; }
-            else if (e.stereo)   { beforeGain[0] = ch == 0 ? e.bL : 0.0; beforeGain[1] = ch == 1 ? e.bR : 0.0;
-                                   afterGain[0] = ch == 0 ? e.gL : e.xRL; afterGain[1] = ch == 1 ? e.gR : e.xLR; }
-            else                 { beforeGain[0] = e.bL; beforeGain[1] = e.bR; afterGain[0] = e.gL; afterGain[1] = e.gR; }
+            busSends (e.monoOut, e.stereo, e.role, ch, e.bL, e.bR, e.gL, e.gR, e.xLR, e.xRL, beforeGain, afterGain);
 
             for (int bus = 0; bus < 2; ++bus) { beforeGain[bus] *= e.level; afterGain[bus] *= e.level; }
 
@@ -2849,6 +3040,12 @@ juce::ValueTree Hub::saveInstance (int slot) const
             res.setProperty ("jointLag", s.results.jointLag, nullptr);
             res.setProperty ("jointPolarity", s.results.jointPolarity, nullptr);
         }
+        if (s.results.sumValid)
+        {
+            res.setProperty ("sumTakeOut", pack (s.results.sumTakeOut, kFineBands), nullptr);
+            res.setProperty ("sumLag", s.results.sumLag, nullptr);
+            res.setProperty ("balance", pack (s.results.balanceDb, Clarity::numBands), nullptr);
+        }
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
@@ -2866,6 +3063,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
     sc.setProperty ("precision", scene.precision, nullptr);
     sc.setProperty ("leadMs", scene.leadMs, nullptr); sc.setProperty ("snapshot", scene.snapshot, nullptr);
     sc.setProperty ("clarity", scene.clarity, nullptr);
+    sc.setProperty ("balance", scene.balance, nullptr);
     sc.setProperty ("allowAdvance", scene.allowAdvance, nullptr);
     for (int g = 0; g < kMaxGroups; ++g)
     {
@@ -2997,6 +3195,12 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
             r.best.turnDeg = v[19]; r.best.turnPivotHz = v[20]; r.best.withTurnDb = v[21]; r.best.turnShift = v[22];
             r.best.onAttacks = v[23] > 0.5f; r.best.flippedDb = v[24];
             unpack (res.getProperty ("repeats").toString(), r.best.repeats, Clarity::numBands);
+            // Sessions of earlier versions had five registers, from 125 Hz up: the lowest stood for the bottom too.
+            if (juce::StringArray::fromTokens (res.getProperty ("repeats").toString(), " ", "").size() == Clarity::numBands - 1)
+            {
+                for (int c = Clarity::numBands - 1; c > 0; --c) r.best.repeats[c] = r.best.repeats[c - 1];
+                r.best.repeats[0] = r.best.repeats[1];
+            }
             if (res.hasProperty ("jointPhase"))
             {
                 r.jointValid = true;
@@ -3004,6 +3208,13 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
                 unpack (res.getProperty ("jointHeld").toString(), r.jointHeld, kFineBands);
                 r.jointLag = res.getProperty ("jointLag", 0.0);
                 r.jointPolarity = (int) res.getProperty ("jointPolarity", 1) < 0 ? -1 : 1;
+            }
+            if (res.hasProperty ("sumTakeOut"))
+            {
+                r.sumValid = true;
+                unpack (res.getProperty ("sumTakeOut").toString(), r.sumTakeOut, kFineBands);
+                r.sumLag = res.getProperty ("sumLag", 0.0);
+                unpack (res.getProperty ("balance").toString(), r.balanceDb, Clarity::numBands);
             }
             if (res.hasProperty ("alts"))
             {
@@ -3039,6 +3250,7 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         precisionMode = scene.precision;
         scene.leadMs = sc.getProperty ("leadMs", 0.0);
         scene.clarity = juce::jlimit (0.0, 1.0, (double) sc.getProperty ("clarity", 0.0));
+        scene.balance = juce::jlimit (0.0, 1.0, (double) sc.getProperty ("balance", 1.0));
         scene.allowAdvance = sc.getProperty ("allowAdvance", true);
         scene.snapshot = juce::jlimit (0, 2, (int) sc.getProperty ("snapshot", 0));
         activeSnapshot = scene.snapshot;

@@ -104,23 +104,32 @@ int main (int argc, char** argv)
     const auto report = [&] (const char* title)
     {
         std::printf ("\n== %s == all tracks delayed by %.3f ms, latency %d samples\n", title, hub.sessionShiftMs(), mics[0]->getLatencySamples());
+        const auto perBand = [] (const auto* v, int decimals)
+        {
+            juce::String text;
+            for (int c = 0; c < Clarity::numBands; ++c) text << (c > 0 ? " " : "") << juce::String ((double) v[c], decimals);
+            return text;
+        };
+        if (const auto bal = hub.getBalance(); bal.valid)
+            std::printf ("how far the sum piles up beyond the top of the spectrum, by register 63 Hz to 2 kHz (dB): lined up %s; with the cuts %s\n",
+                         perBand (bal.before, 2).toRawUTF8(), perBand (bal.after, 2).toRawUTF8());
         for (int p = 0; p < pairs; ++p)
         {
             const auto m = info (p);
             const auto& a = m.applied; const auto& b = m.results.best;
             static const char* const how[] { "auto", "align", "behind", "phase only" };
-            std::printf ("%-16s delay L %.3f R %.3f ms  polarity %+d  treated: %s%s%s  phase taps %d  turn %s  clarity %.1f/%.1f/%.1f/%.1f/%.1f dB\n    note: %s\n",
+            std::printf ("%-16s delay L %.3f R %.3f ms  polarity %+d  treated: %s%s%s  phase taps %d  turn %s  cuts %s dB\n    note: %s\n",
                          m.state.name.toRawUTF8(), a.delayLms, a.delayRms, a.polarity, how[(int) a.inUse], a.advised ? " (the analysis's choice)" : "", a.manual ? " by hand" : "",
-                         a.phaseTaps, a.turnActive ? "on" : "off", a.clarityDb[0], a.clarityDb[1], a.clarityDb[2], a.clarityDb[3], a.clarityDb[4], a.note.toRawUTF8());
+                         a.phaseTaps, a.turnActive ? "on" : "off", perBand (a.clarityDb, 1).toRawUTF8(), a.note.toRawUTF8());
             if (isMain (m.state.role)) continue;
             if (b.valid)
                 std::printf ("    best %.3f ms pol %+d | sum as recorded %+.2f, lined up %+.2f, flipped %+.2f | ripple as recorded %.2f, lined up %.2f | %s%s\n"
-                             "    stay pol %+d %+.2f/%.2f | behind %.2f ms pol %+d %+.2f/%.2f | repeats %.2f/%.2f/%.2f/%.2f/%.2f | attacks heard %d at %.2f ms score %.1f | holds %dx +/-%.3f ms\n"
+                             "    stay pol %+d %+.2f/%.2f | behind %.2f ms pol %+d %+.2f/%.2f | repeats %s | attacks heard %d at %.2f ms score %.1f | holds %dx +/-%.3f ms\n"
                              "    turn %.0f deg @ %.0f Hz -> %+.2f | others %d as recorded %+.2f lined up %+.2f | suggested turn %.0f deg @ %.0f Hz trim %.3f ms\n",
                              ms (b.lag), b.polarity, b.asRecordedDb, b.gainDb, b.flippedDb, b.asRecordedRippleDb, b.rippleDb,
                              b.measured ? (b.coarse ? "ON-ATTACKS-EXACTLY" : b.onAttacks ? "ON-ATTACKS" : "ON-WAVEFORM") : "NO-ARRIVAL", b.adviseStay ? " ADVISES-STAY" : "",
                              b.stay.polarity, b.stay.fullDb, b.stay.rippleDb, ms (b.behind.lag), b.behind.polarity, b.behind.fullDb, b.behind.rippleDb,
-                             b.repeats[0], b.repeats[1], b.repeats[2], b.repeats[3], b.repeats[4], (int) b.attacksHeard, ms (b.attacksLag), b.attacksScore,
+                             perBand (b.repeats, 2).toRawUTF8(), (int) b.attacksHeard, ms (b.attacksLag), b.attacksScore,
                              m.results.stabilityWindows, ms (m.results.stabilitySpread),
                              b.turnDeg, b.turnPivotHz, b.withTurnDb, b.others, b.othersAsRecordedDb, b.othersDb, a.suggestedRotationDeg, a.suggestedPivotHz, a.suggestedTrimMs);
             if (m.results.numOptions > 0)
@@ -213,6 +222,33 @@ int main (int argc, char** argv)
         meta << name << " frames " << (int) (rendered.size() / (size_t) (2 * pairs)) << " latency " << mics[0]->getLatencySamples() << " shiftMs " << juce::String (hub.sessionShiftMs(), 6) << "\n";
         std::printf ("rendered %s\n", name.toRawUTF8());
     };
+    // What the plugins do to a click, pair by pair: every delay, filter and stage in the path.
+    const auto impulse = [&] (const juce::String& name)
+    {
+        if (only.isNotEmpty() && ! only.contains (name)) return;
+        juce::Thread::sleep (400);
+        play (juce::jmax (0.0, renderFromS - 1.5), 1.5, nullptr, 1);
+        // Silence first, long enough for the music to have left every delay and filter.
+        const int quiet = (int) sr / block * block, length = (int) sr, at = (int) (0.25 * sr);
+        std::vector<float> ir ((size_t) (length / block * block * 2 * pairs), 0.0f);
+        for (int done = -quiet; done + block <= length; done += block)
+        {
+            head.pos = (juce::int64) (renderFromS * sr) + quiet + done;
+            for (int p = 0; p < pairs; ++p)
+            {
+                buf.clear();
+                if (at >= done && at < done + block) { buf.setSample (0, at - done, 1.0f); buf.setSample (1, at - done, 1.0f); }
+                mics[(size_t) p]->processBlock (buf, midi);
+                if (done >= 0)
+                    for (int i = 0; i < block; ++i)
+                    {
+                        ir[(size_t) ((done + i) * 2 * pairs + 2 * p)] = buf.getSample (0, i);
+                        ir[(size_t) ((done + i) * 2 * pairs + 2 * p + 1)] = buf.getSample (1, i);
+                    }
+            }
+        }
+        outDir.getChildFile (name + "_ir.f32").replaceWithData (ir.data(), ir.size() * sizeof (float));
+    };
     const auto others = [&] (const std::function<void (MicState&)>& change)
     {
         for (int p = 0; p < pairs; ++p)
@@ -226,9 +262,18 @@ int main (int argc, char** argv)
     render ("auto");
     check ("as analysed");
 
+    { auto sc = hub.getScene(); sc.balance = 0.0; hub.setScene (sc); }
+    report ("as analysed, the balance not kept");
+    render ("auto_unkept");
+    others ([] (MicState& m) { m.phaseOn = true; });
+    render ("freq_unkept");
+    others ([] (MicState& m) { m.phaseOn = false; });
+    { auto sc = hub.getScene(); sc.balance = 1.0; hub.setScene (sc); }
+
     others ([] (MicState& m) { m.phaseOn = true; });
     report ("phase by frequency on every microphone");
     render ("freq");
+    impulse ("freq");
     check ("phase by frequency");
 
     { auto sc = hub.getScene(); sc.clarity = 0.5; hub.setScene (sc); }

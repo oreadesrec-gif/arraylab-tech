@@ -6,24 +6,25 @@
 namespace arraylab
 {
 /** Clarity: a microphone is lightened only where it repeats what the main array already gives.
-    Five gentle bands an octave apart, minimum phase, no latency. The cuts (dB, zero or below)
+    Six gentle bands an octave apart, minimum phase, no latency. The cuts (dB, zero or below)
     come from the analysis: how much of the microphone, register by register, is the same sound
-    as the main array's. */
+    as the main array's, and how far it piles up on the others once they are lined up. */
 struct Clarity
 {
-    static constexpr int numBands = 5;
-    static constexpr double centre[numBands] = { 125.0, 250.0, 500.0, 1000.0, 2000.0 };
+    static constexpr int numBands = 6;
+    static constexpr double centre[numBands] = { 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0 };
     static constexpr double mostDb = 12.0; // the cut where the microphone only repeats the main array, at full strength
 
     struct Section { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
 
-    /** The lowest band is a shelf (everything below it follows), the others bells an octave wide. */
+    /** The lowest band is a shelf that takes in its whole octave and everything under it (its
+        turning point is at the top of that octave, 90 Hz); the others are bells an octave wide. */
     static Section section (int band, double gainDb, double sampleRate) noexcept
     {
         Section s;
         if (std::abs (gainDb) < 0.01 || sampleRate <= 0.0)
             return s;
-        const double A = std::pow (10.0, gainDb / 40.0), w = 2.0 * kPi * centre[band] / sampleRate, cs = std::cos (w), sn = std::sin (w);
+        const double A = std::pow (10.0, gainDb / 40.0), w = 2.0 * kPi * (band == 0 ? centre[0] * 1.41421356 : centre[band]) / sampleRate, cs = std::cos (w), sn = std::sin (w);
         if (band == 0)
         {
             const double alpha = sn / 2.0 * std::sqrt (2.0), beta = 2.0 * std::sqrt (A) * alpha;
@@ -60,7 +61,7 @@ struct Clarity
         return h;
     }
 
-    /** All five bands at once. */
+    /** All the bands at once. */
     static std::complex<double> response (const float* cutsDb, double hz, double sampleRate) noexcept
     {
         std::complex<double> h (1.0, 0.0);

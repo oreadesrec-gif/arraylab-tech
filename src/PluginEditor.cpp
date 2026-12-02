@@ -275,8 +275,22 @@ juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
 juce::String ArrayLabEditor::buildReport() const
 {
     juce::String s;
-    s << "ArrayLab 1.4.1 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
-    s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %\n";
+    const auto perBand = [] (const float* v, int decimals)
+    {
+        juce::String text;
+        for (int c = 0; c < Clarity::numBands; ++c) text << (c > 0 ? "/" : "") << juce::String (v[c], decimals);
+        return text;
+    };
+    s << "ArrayLab 1.5 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %, balance " << juce::String (scene.balance * 100.0, 0) << " %";
+    if (const auto found = hub.getBalance(); found.valid)
+    {
+        s << " | sum gains by register (63 Hz to 2 kHz)";
+        for (double v : found.before) s << " " << juce::String (v, 1);
+        s << " dB, left";
+        for (double v : found.after) s << " " << juce::String (v, 1);
+    }
+    s << "\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
     {
@@ -299,7 +313,7 @@ juce::String ArrayLabEditor::buildReport() const
               << " ripple asRecorded " << juce::String (b.asRecordedRippleDb, 2) << " linedUp " << juce::String (b.rippleDb, 2)
               << " stay pol " << b.stay.polarity << " " << juce::String (b.stay.fullDb, 2) << "/" << juce::String (b.stay.rippleDb, 2)
               << " behind " << juce::String (1000.0 * b.behind.lag / m.sampleRate, 2) << "ms pol " << b.behind.polarity << " " << juce::String (b.behind.fullDb, 2) << "/" << juce::String (b.behind.rippleDb, 2)
-              << " repeats " << juce::String (b.repeats[0], 2) << "/" << juce::String (b.repeats[1], 2) << "/" << juce::String (b.repeats[2], 2) << "/" << juce::String (b.repeats[3], 2) << "/" << juce::String (b.repeats[4], 2)
+              << " cuts " << perBand (m.applied.clarityDb, 1) << " repeats " << perBand (b.repeats, 2)
               << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);

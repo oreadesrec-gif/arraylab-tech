@@ -339,6 +339,30 @@ StripView::StripView (Hub& h) : hub (h)
         hub.setScene (sc);
     };
     addAndMakeVisible (clarity);
+
+    // Balance: lined up and in phase, microphones add up more where they are alike. How much of
+    // that is taken back off is the user's to dose: coherence first, compensation as wanted.
+    balanceLabel.setColour (juce::Label::textColourId, ui::text);
+    balanceLabel.setFont (juce::FontOptions (13.5f));
+    addAndMakeVisible (balanceLabel);
+    balanceSays.setColour (juce::Label::textColourId, ui::dim);
+    balanceSays.setFont (juce::FontOptions (12.5f));
+    addAndMakeVisible (balanceSays);
+    balance.setRange (0.0, 100.0, 1.0);
+    balance.setTextValueSuffix (" %");
+    balance.setColour (juce::Slider::trackColourId, ui::good.withAlpha (0.35f));
+    balance.setColour (juce::Slider::backgroundColourId, ui::panel2);
+    balance.setTooltip ("Lined up and in phase, the microphones add up more where they are alike, mostly in the lows: the sum gains weight there. "
+                        "This takes that excess back off the microphones that bring it, register by register. "
+                        "0 %: nothing is taken off, the sum is as full as lining up makes it. 100 %: no register adds up more than the top of the spectrum does.");
+    balance.onValueChange = [this]
+    {
+        if (refreshing) return;
+        auto sc = hub.getScene();
+        sc.balance = balance.getValue() * 0.01;
+        hub.setScene (sc);
+    };
+    addAndMakeVisible (balance);
 }
 
 StripView::~StripView() = default;
@@ -351,7 +375,23 @@ void StripView::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
             lead.setValue (scene.leadMs, juce::dontSendNotification);
         if (! clarity.isMouseButtonDown (true) && ! clarity.hasKeyboardFocus (true))
             clarity.setValue (scene.clarity * 100.0, juce::dontSendNotification);
+        if (! balance.isMouseButtonDown (true) && ! balance.hasKeyboardFocus (true))
+            balance.setValue (scene.balance * 100.0, juce::dontSendNotification);
     }
+    // What the analysis found piling up, and what is left of it: the register where it is most.
+    juce::String says;
+    if (const auto found = hub.getBalance(); found.valid)
+    {
+        int most = 0;
+        for (int c = 1; c < Clarity::numBands; ++c)
+            if (found.before[c] > found.before[most]) most = c;
+        if (found.before[most] >= 0.3)
+            says = juce::String ("lined up, the sum gains ") + juce::String (found.before[most], 1) + " dB around " + juce::String ((int) Clarity::centre[most])
+                   + " Hz; " + juce::String (juce::jmax (0.0, found.after[most]), 1) + " dB left";
+        else
+            says = "nothing piles up";
+    }
+    balanceSays.setText (says, juce::dontSendNotification);
 
     juce::Array<MicInfo> shown;
     for (auto& m : mics)
@@ -378,6 +418,11 @@ void StripView::resized()
     top.removeFromLeft (24);
     clarityLabel.setBounds (top.removeFromLeft (56));
     clarity.setBounds (top.removeFromLeft (100));
+    top.removeFromLeft (24);
+    balanceLabel.setBounds (top.removeFromLeft (58));
+    balance.setBounds (top.removeFromLeft (100));
+    top.removeFromLeft (8);
+    balanceSays.setBounds (top);
     area.removeFromTop (8 + 22); // column titles are painted here
     viewport.setBounds (area);
     const int w = juce::jmax (Columns::end, area.getWidth() - viewport.getScrollBarThickness());
@@ -406,8 +451,4 @@ void StripView::paint (juce::Graphics& g)
     title (Columns::byFreq, 50, "By frq");
     title (Columns::steady, 80, "Measure");
     title (Columns::solo, 100, "Hear with main");
-    g.setColour (ui::dim);
-    g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Clarity: lightens each mic where it repeats the main array.  Treat: Auto, Align, Behind, Phase only, or by hand.",
-                getLocalBounds().reduced (8, 6).removeFromTop (26).withTrimmedLeft (600), juce::Justification::centredLeft, true);
 }

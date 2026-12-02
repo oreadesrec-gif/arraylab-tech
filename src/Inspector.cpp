@@ -165,7 +165,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     phaseHigh = &slider ("By frequency: up to", 200.0, 20000.0, 1.0, " Hz", mic, notMain);
     phaseLow->setSkewFactorFromMidPoint (200.0);
     phaseHigh->setSkewFactorFromMidPoint (2000.0);
-    help ("Phase by frequency follows the measured curve band by band, with a filter that needs a little of the delay to work in. Use it or the turn, seldom both.", notMain, 44);
+    help ("Phase by frequency turns the microphone towards everything else in the mix, a third of an octave at a time and only where it is like something else there: a click through it stays a click. Its filter needs a little of the delay to work in.", notMain, 58);
 
     header ("IN THE MIX", notMain);
     mixLevel = &slider ("Level against main", -30.0, 12.0, 0.5, " dB", mic, notMain);
@@ -429,9 +429,9 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                  << "Polarity:  " << (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded") << "\n"
                  << "Phase turn:  " << (! m.rotationOn ? juce::String ("bypassed") : a.turnActive ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("none")) << "\n"
                  << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting") << "\n";
-            if (a.clarityDb[0] < -0.05f || a.clarityDb[1] < -0.05f || a.clarityDb[2] < -0.05f)
-                text << "Clarity:  " << juce::String (a.clarityDb[0], 1) << " dB below 125 Hz,  " << juce::String (a.clarityDb[1], 1) << " at 250,  "
-                     << juce::String (a.clarityDb[2], 1) << " at 500,  " << juce::String (a.clarityDb[3], 1) << " at 1 k\n";
+            if (a.clarityDb[0] < -0.05f || a.clarityDb[1] < -0.05f || a.clarityDb[2] < -0.05f || a.clarityDb[3] < -0.05f)
+                text << "Lightened (Balance, Clarity):  " << juce::String (a.clarityDb[0], 1) << " dB under 90 Hz,  " << juce::String (a.clarityDb[1], 1) << " at 125,  "
+                     << juce::String (a.clarityDb[2], 1) << " at 250,  " << juce::String (a.clarityDb[3], 1) << " at 500,  " << juce::String (a.clarityDb[4], 1) << " at 1 k\n";
             if (best.valid && ! a.manual)
                 text << "Sum with the main array:  as recorded " << db (best.asRecordedDb) << " (bumps and dips " << juce::String (best.asRecordedRippleDb, 1) << " dB),  now "
                      << db (a.useDb) << " (" << juce::String (a.useRippleDb, 1) << " dB)";

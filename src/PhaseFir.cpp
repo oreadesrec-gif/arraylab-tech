@@ -36,6 +36,19 @@ void correctionCurve (const float* phase, const float* trust, const float* trim,
     }
 }
 
+void shapeCorrection (const float* takeOut, const float* trim, double amount, double lowHz, double highHz, float* correction)
+{
+    const double lowPos = bandPosition (lowHz), highPos = bandPosition (highHz);
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        double range = 1.0;
+        if (lowHz > bandFrequency (0))               range *= std::clamp ((b - lowPos) / 4.0 + 0.5, 0.0, 1.0);
+        if (highHz < bandFrequency (kFineBands - 1)) range *= std::clamp ((highPos - b) / 4.0 + 0.5, 0.0, 1.0);
+        range = range * range * (3.0 - 2.0 * range);
+        correction[b] = (float) ((takeOut[b] + (trim != nullptr ? trim[b] : 0.0f)) * amount * range);
+    }
+}
+
 std::complex<double> correctionResponse (const float* correction, double hz)
 {
     const double pos = bandPosition (hz);

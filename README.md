@@ -3,9 +3,30 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.4.1
+## Status: 1.5
 
 One instance per track, one shared window with four views.
+
+- **The sum, known before it is heard**: the analysis keeps what every two
+  channels that reach the mix have in common, frequency by frequency. From
+  that the power of their sum is worked out for any delay, polarity, phase and
+  gain given to each (to within a hundredth of a decibel of the sum itself, in
+  the tests). Two things follow from it.
+- **Phase by frequency that leaves a click a click**: each microphone is turned
+  towards everything else in the mix, a third of an octave at a time, only
+  where it is like something else there and where its phase agrees with itself;
+  a small leftover delay is followed as a slope. A correction that leaps from
+  band to band is a filter that rings: on the first real take a click came out
+  of the old one spread over 5 to 8 ms between 500 Hz and 1 kHz, and comes out
+  of this one as it went in.
+- **Balance**: lined up and in phase, microphones add up more where they are
+  alike, mostly in the lows: the sum gains weight there (3 dB under 250 Hz on
+  that take). Coherence comes first; how much of that excess is taken back off
+  the microphones that bring it is a slider, 0 to 100 %. At 100 % no register
+  adds up more than the top of the spectrum does: on that take the sum is then
+  within 0.4 dB of the recording's balance from 63 Hz to 4 kHz, with a third
+  fewer bumps and dips. A microphone that shares nothing with the others is
+  left alone, and so is the level: balance, not loudness.
 
 - **Mix**: the working view, one line per microphone like the strips of a
   console: what lining up gains, the delay, polarity, a phase turn in degrees,
@@ -132,7 +153,8 @@ judged outside the plugin.
     take_tool take.wav outdir mssasa
 
 One letter per stereo pair of the file: `m` main pair, `s` spot, `a` ambience, `o` outrigger.
-1.4.1 comes from the first such take (piano in a hall, six pairs, 96 kHz):
+1.5 was shaped on the first such take (piano in a hall, six pairs, 96 kHz), and 1.4.1 before it
+corrected two faults that take showed:
 
 - a spot is no longer moved *ahead* of the main array, with every other track delayed to make
   room, on an arrival of the attacks that the waveform does not show at the same place;

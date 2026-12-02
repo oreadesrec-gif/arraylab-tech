@@ -80,7 +80,9 @@ int main()
 
     setUp (mainPair, 2, 2, "Main");
     edit (mainPair, [] (MicState& m) { m.role = Role::mainPair; });
-    { auto sc = hub.getScene(); sc.arrays[0] = arr; hub.setScene (sc); }
+    // Delays, polarity and phase are checked for what they are: the cuts that keep the balance of
+    // the sum, which reshape every microphone they touch, are checked on their own further down.
+    { auto sc = hub.getScene(); sc.arrays[0] = arr; sc.balance = 0.0; hub.setScene (sc); }
     for (int s = 0; s < numSources; ++s)
         setUp (spot[s], 1, 2, "Spot " + juce::String (s + 1));
     edit (spot[2], [] (MicState& m) { m.phaseOn = true; m.phaseHighHz = 20000.0; });
@@ -289,7 +291,7 @@ int main()
         const double lined = info (spot[0]).applied.delayLms;
         edit (spot[0], [&] (MicState& m) { m.manualDelay = true; m.manualDelayMs = lined + 1.0; });
         hub.setCheck (true, -1);
-        run (4.0);
+        run (8.0); // long enough for the comb to stand clear of what chance puts in a few seconds of noise
         const auto combed = hub.getCheck();
         hub.setCheck (false, -1);
         edit (spot[0], [] (MicState& m) { m.manualDelay = false; });
@@ -301,7 +303,8 @@ int main()
             named |= issue.slotA == spot[0].slot() || issue.slotB == spot[0].slot(); // with the main pair, or with the pair on the same instrument
         }
         std::printf ("  spot 1 a millisecond out of line: bumps and dips %.2f dB (main pair is slot %d, spot 1 slot %d)\n", combed.evenAfter, mainPair.slot(), spot[0].slot());
-        check (combed.evenAfter > all.evenAfter + 0.15 && named, "check: a mic a millisecond out of line shows, and the two behind it are named");
+        // (The other microphones' phase by frequency is worked out afresh for the sum as it now is, and takes a little of the comb back.)
+        check (combed.evenAfter > all.evenAfter + 0.1 && named, "check: a mic a millisecond out of line shows, and the two behind it are named");
     }
 
     // Clarity: a microphone lightened where it repeats the main array, and only there, by what was measured.
@@ -314,11 +317,41 @@ int main()
         { auto sc = hub.getScene(); sc.clarity = 0.0; hub.setScene (sc); }
         const auto back = info (spot[0]);
         std::printf ("  clarity: spot 1 repeats the main pair by %.2f / %.2f / %.2f / %.2f / %.2f (125 Hz to 2 kHz); cut %.1f dB at 250 Hz; its level %+.1f dB\n",
-                     clear.results.best.repeats[0], clear.results.best.repeats[1], clear.results.best.repeats[2], clear.results.best.repeats[3], clear.results.best.repeats[4],
-                     clear.applied.clarityDb[1], lighter - plain);
-        check (clear.results.best.repeats[1] > 0.1f && clear.applied.clarityDb[1] < -1.0f && clear.applied.clarityDb[1] > -12.01f && lighter < plain - 0.5
-                   && std::abs (back.applied.clarityDb[1]) < 1.0e-6f && std::abs (info (mainPair).applied.clarityDb[1]) < 1.0e-6f,
+                     clear.results.best.repeats[1], clear.results.best.repeats[2], clear.results.best.repeats[3], clear.results.best.repeats[4], clear.results.best.repeats[5],
+                     clear.applied.clarityDb[2], lighter - plain);
+        check (clear.results.best.repeats[2] > 0.1f && clear.applied.clarityDb[2] < -1.0f && clear.applied.clarityDb[2] > -12.01f && lighter < plain - 0.5
+                   && std::abs (back.applied.clarityDb[2]) < 1.0e-6f && std::abs (info (mainPair).applied.clarityDb[2]) < 1.0e-6f,
                "clarity: the spot is lightened where it repeats the main pair; at 0 % nothing is done");
+    }
+
+    // Balance: lined up, the spots pile up on the main pair in the lows and mids more than at the
+    // top (a spot panned between two main microphones cannot be in time with both up there).
+    // That excess is taken back off the spots, by as much as is asked, and never off the main pair.
+    {
+        { auto sc = hub.getScene(); sc.balance = 1.0; hub.setScene (sc); }
+        const auto found = hub.getBalance();
+        const auto kept = info (spot[0]);
+        double most = 0.0, left = 0.0;
+        float cut = 0.0f, mainCut = 0.0f;
+        int where = 0;
+        for (int c = 0; c < Clarity::numBands; ++c)
+        {
+            if (found.before[c] > most) { most = found.before[c]; where = c; }
+            left = std::max (left, found.after[c]);
+            mainCut = std::min (mainCut, info (mainPair).applied.clarityDb[c]);
+        }
+        cut = kept.applied.clarityDb[where];
+        { auto sc = hub.getScene(); sc.balance = 0.5; hub.setScene (sc); }
+        const float halfCut = info (spot[0]).applied.clarityDb[where];
+        const double halfLeft = hub.getBalance().after[where];
+        { auto sc = hub.getScene(); sc.balance = 0.0; hub.setScene (sc); }
+        float none = 0.0f;
+        for (float v : info (spot[0]).applied.clarityDb) none = std::min (none, v);
+        std::printf ("  balance: lined up, the sum gains %.1f dB around %.0f Hz; at 100 %%, %.1f dB off spot 1 there and %.2f dB left; at 50 %%, %.1f dB off and %.1f dB left\n",
+                     most, Clarity::centre[where], cut, left, halfCut, halfLeft);
+        check (found.valid && most > 0.5 && left < 0.3 && cut < -1.0f && std::abs (mainCut) < 1.0e-6f
+                   && std::abs (halfCut - 0.5f * cut) < 0.05f && halfLeft > 0.2 && halfLeft < most && std::abs (none) < 1.0e-6f,
+               "balance: what piles up is taken back off the spots, as far as asked; at 0 % nothing is");
     }
 
     // Pan by hand, and its bypass.
@@ -341,8 +374,10 @@ int main()
     edit (spot[2], [] (MicState& m) { m.phaseHighHz = 20000.0; });
     std::printf ("  spot 3 match with its main mic: delay only %.3f, phase up to 500 Hz %.3f, full phase %.3f (%d taps)\n",
                  withoutPhase, lowsOnly, withPhase, info (spot[2]).applied.phaseTaps);
-    // Only the material where the spot's own source dominates is used now: fewer averages, a slightly more cautious curve.
-    check (withPhase > 0.85 && withPhase > withoutPhase + 0.5, "phase by frequency brings the phase-shifted spot in line");
+    // The phase is worked out for the sum on both buses: a spot panned between the two main
+    // microphones is turned towards both, not towards the nearest alone, and read a third of an
+    // octave at a time. Against the nearest one the match is close, no longer all but exact.
+    check (withPhase > 0.75 && withPhase > withoutPhase + 0.5, "phase by frequency brings the phase-shifted spot in line");
     check (lowsOnly > withoutPhase + 0.02 && lowsOnly < withPhase - 0.05, "phase range: limited to the lows, it corrects only part");
 
     // The phase turn, to the degree: an all-pass stage in the signal path. What comes out must be

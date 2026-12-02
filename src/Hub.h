@@ -6,6 +6,7 @@
 #include "PhaseTurn.h"
 #include "Clarity.h"
 #include "PhaseSync.h"
+#include "SumModel.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -174,6 +175,14 @@ struct MicResults
     float jointPhase[kFineBands] {}, jointHeld[kFineBands] {};
     double jointLag = 0.0;
     int jointPolarity = 1;
+    // The same question put to the sum as a whole (see SumModel): the phase to take out of this
+    // microphone in each band so that everything that reaches the mix adds up fullest while a
+    // click stays a click; the delay it was worked out for; and the cuts, register by register,
+    // that give the sum back the balance it had as recorded.
+    bool sumValid = false;
+    float sumTakeOut[kFineBands] {};
+    double sumLag = 0.0;
+    float balanceDb[Clarity::numBands] {};
     int stabilityWindows = 0;           // the delay re-measured on successive stretches of music...
     double stabilitySpread = 0.0;       // ...and how much it moved between them, in samples
 
@@ -286,6 +295,7 @@ struct Scene
     int precision = 0;  // 0: live, no latency. 1: full-resolution phase, latency reported to the host
     double leadMs = 0.0; // every lined-up microphone arrives this long after the main array
     double clarity = 0.0; // 0..1: how far each microphone is lightened where it repeats the main array
+    double balance = 1.0; // 0..1: lined up, microphones pile up where they are alike; how much of that excess is taken back off
     bool allowAdvance = true; // a mic that arrives after the main array is lined up by delaying every other track
     int snapshot = 0;    // which of the three settings snapshots (A, B, C) is in use
     juce::int64 stamp = 0;
@@ -380,6 +390,11 @@ public:
     // focusSlot < 0 sums everything; otherwise the main array plus that one microphone.
     void setCheck (bool active, int focusSlot)        { checkActive = active; checkFocus = focusSlot; }
     CheckData getCheck() const;
+
+    /** Keeping the balance: per register (see Clarity), how far the microphones pile up beyond
+        what they do at the top of the spectrum, without and with the cuts, in dB. */
+    struct Balance { bool valid = false; double before[Clarity::numBands] {}, after[Clarity::numBands] {}; };
+    Balance getBalance() const;
     /** Nudges the phase of every phase-corrected microphone towards the whole sum, over a few passes of music. */
     void startRefine (int passes = 3);
     void clearRefine();
@@ -490,6 +505,7 @@ private:
     void recomputeAll();                                              // stateLock held
     void recomputeOne (int slot);                                     // stateLock held
     bool updateShift();                                               // stateLock held
+    bool solveSum();                                                  // stateLock held
     void place (int slot);                                            // stateLock held
 
     std::array<Slot, maxSlots> slots;
@@ -532,6 +548,16 @@ private:
     std::vector<std::vector<std::complex<float>>> partBefore[2], partAfter[2];    // each microphone on each bus, up to addTop
     struct PairSum { int a = -1, b = -1; double before[CheckData::numBands] {}, after[CheckData::numBands] {}; };
     std::vector<PairSum> pairSums;                                                 // what each two microphones do together
+
+    // The sum as a whole: what every two channels share, gathered by the analysis (modelLock),
+    // and read for the treatment in use.
+    juce::CriticalSection modelLock;
+    SumModel sumModel;
+    SumBands sumBands;
+    juce::int64 sumSignature = 0, turnSignature = 0;
+    std::vector<SumTurn> sumTurns;                  // phase by frequency as worked out...
+    std::vector<std::complex<double>> sumCarried;   // ...and as each microphone's filter really gives it, per band
+    Balance balanceData;
     double corrState[5] {};
     juce::int64 checkPos = -1;
     int checkedFocus = -2;
