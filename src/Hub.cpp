@@ -673,7 +673,13 @@ void Hub::recomputeOne (int slot)
         }
         a.ref = ref;
         if (! m.delayOn && ref >= 0)
+        {
             own[ref].shift = -res.vs[ref].delaySamples; // not delayed: the phase is read where it really is
+            // ...and so is the polarity: the one that suits where the microphone sits, not the one
+            // of an arrival it is not moved to.
+            if (byAnalysis && ! a.manual && lead.stay.valid)
+                e[ref].polarity = lead.stay.polarity;
+        }
         if (! m.delayOn && a.hasAuto && ! a.manual)
             a.note = "Its delay is switched off: it stays where it was recorded. Its sound reaches it " + juce::String (std::abs (a.autoDelayMs), 2)
                      + (a.autoDelayMs >= 0.0 ? " ms before" : " ms after") + " it reaches the main array.";
@@ -1438,6 +1444,20 @@ void Hub::readout (const Target& t, double sr)
                                      && std::abs (results[q].clusterLag - attacks[r].found[0].lag) <= 0.0004 * sr;
         if (believed[r].anchor && believed[r].count == 0)
             believed[r] = attacks[r], believed[r].anchor = true;
+        // A spot hears its own instrument before the main array does. An arrival of the attacks
+        // that says otherwise would have every other track delayed to make room for it: it is
+        // only believed where the waveform, against that same microphone, shows a peak at that
+        // very place. On a wide source the attacks can match a moment that is not an arrival.
+        if (t.role == Role::spot && attacks[r].count > 0 && attacks[r].found[0].lag > 0.0)
+        {
+            bool shown = false;
+            for (auto* results : { left, right })
+                if (const auto& d = results[r]; d.valid && ! d.coarse && d.frames >= 3 && d.snr >= 5.0)
+                    for (int k = 0; k < juce::jmin (2, d.numPeaks); ++k)
+                        shown |= std::abs (d.peaks[k].lag - attacks[r].found[0].lag) <= 0.0004 * sr;
+            if (! shown)
+                believed[r].count = 0, believed[r].anchor = false;
+        }
         if (attacks[r].count > 0 && attacks[r].found[0].height > best.attacksScore) { best.attacksScore = attacks[r].found[0].height; best.attacksLag = attacks[r].found[0].lag; }
     }
     findBest (t, sr, left, right, believed, best);

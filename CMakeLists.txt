@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArrayLab VERSION 1.4.0 LANGUAGES C CXX)
+project(ArrayLab VERSION 1.4.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -78,3 +78,8 @@ juce_add_console_app(piano_test PRODUCT_NAME "piano_test")
 target_sources(piano_test PRIVATE tests/piano_test.cpp)
 target_link_libraries(piano_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME piano_test COMMAND piano_test)
+
+# Not a test: runs a real multitrack recording through the plugins and says what the engine does with it.
+juce_add_console_app(take_tool PRODUCT_NAME "take_tool")
+target_sources(take_tool PRIVATE tests/take_tool.cpp)
+target_link_libraries(take_tool PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)

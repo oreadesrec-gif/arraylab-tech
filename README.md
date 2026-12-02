@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.4
+## Status: 1.4.1
 
 One instance per track, one shared window with four views.
 
@@ -122,6 +122,22 @@ do with the others. It has not been checked by the author on real takes.
 
 Not yet tried in Pyramix by the author: host behaviour (mono-to-stereo inserts,
 timeline reporting, latency changes) still needs confirming there.
+
+## Checked on a real take
+
+`take_tool` (built with the tests, not run by them) plays a multitrack recording through the
+plugins as a session would: an analysis, then each treatment rendered so that the sum can be
+judged outside the plugin.
+
+    take_tool take.wav outdir mssasa
+
+One letter per stereo pair of the file: `m` main pair, `s` spot, `a` ambience, `o` outrigger.
+1.4.1 comes from the first such take (piano in a hall, six pairs, 96 kHz):
+
+- a spot is no longer moved *ahead* of the main array, with every other track delayed to make
+  room, on an arrival of the attacks that the waveform does not show at the same place;
+- a microphone whose delay is switched off takes the polarity that suits where it sits, not
+  the polarity of an arrival it is not moved to.
 
 ## Install (Windows)
 
