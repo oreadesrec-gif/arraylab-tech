@@ -3,9 +3,22 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.5
+## Status: 1.6
 
 One instance per track, one shared window with four views.
+
+- **Claps, analysed apart**: press Claps and play the part of the take where
+  someone clapped at each instrument's place. Every clap the main array hears
+  is looked for in every microphone: the clap as the main microphone heard it
+  is slid along the microphone's own signal, and where the two are most alike
+  (the first such place: the sound that came straight, not its reflections) is
+  where it arrived, to a fraction of a sample, clap by clap. The result is kept
+  beside the analysis of the music and changes nothing by itself: each strip
+  shows how far the music's delay stands from the claps', the panel on the
+  right gives both, and Treat > Claps holds the delay where the claps put it.
+  A clap tells the path from where the hands were; an instrument is wider.
+- **Delays as time and as distance**: milliseconds and metres side by side, at
+  the session's temperature; either can be typed ("3.5 m").
 
 - **The sum, known before it is heard**: the analysis keeps what every two
   channels that reach the mix have in common, frequency by frequency. From

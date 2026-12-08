@@ -411,7 +411,10 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
 
     // What is applied, in plain words.
     const bool split = info->numOut == 2 && std::abs (a.delayLms - a.delayRms) > 0.0005;
-    const auto delayText = (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms";
+    const double metresPerMs = 0.001 * speedOfSound (scene.tempC);
+    const auto metres = [metresPerMs] (double ms) { return juce::String (std::abs (ms) * metresPerMs, 2) + " m"; };
+    const auto delayText = (split ? "L " + juce::String (a.delayLms, 3) + " / R " + juce::String (a.delayRms, 3) : juce::String (a.delayLms, 3)) + " ms"
+                           + "  (" + metres (std::abs (a.delayLms) >= std::abs (a.delayRms) ? a.delayLms : a.delayRms) + ")";
     const auto degrees = [] (double d) { return juce::String (d > 0.0 ? "+" : "") + juce::String (juce::roundToInt (d)) + juce::String::fromUTF8 ("\xc2\xb0"); };
     {
         const auto& best = info->results.best;
@@ -432,6 +435,23 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
             if (a.clarityDb[0] < -0.05f || a.clarityDb[1] < -0.05f || a.clarityDb[2] < -0.05f || a.clarityDb[3] < -0.05f)
                 text << "Lightened (Balance, Clarity):  " << juce::String (a.clarityDb[0], 1) << " dB under 90 Hz,  " << juce::String (a.clarityDb[1], 1) << " at 125,  "
                      << juce::String (a.clarityDb[2], 1) << " at 250,  " << juce::String (a.clarityDb[3], 1) << " at 500,  " << juce::String (a.clarityDb[4], 1) << " at 1 k\n";
+            // Claps, analysed apart: what they say beside what the music gave.
+            if (const auto* claps = clapBeside (*info); claps != nullptr && info->sampleRate > 0.0)
+            {
+                const double clapMs = -1000.0 * claps->lag / info->sampleRate;
+                text << "Claps:  " << juce::String (clapMs, 3) << " ms  (" << metres (clapMs) << "),  " << claps->count << (claps->count == 1 ? " clap" : " claps")
+                     << juce::String::fromUTF8 (" within Â± ") << juce::String (1000.0 * claps->spread / info->sampleRate, 3) << " ms"
+                     << (claps->polarity < 0 ? ",  upside down" : "");
+                if (best.valid && best.measured)
+                {
+                    const double musicMs = -1000.0 * best.lag / info->sampleRate;
+                    text << "\nThe music:  " << juce::String (musicMs, 3) << " ms  (" << metres (musicMs) << "),  "
+                         << juce::String (std::abs (musicMs - clapMs), 2) << (musicMs >= clapMs ? " ms more" : " ms less") << " than the claps";
+                }
+                else
+                    text << "\nThe music gave no arrival to set beside them";
+                text << "\n";
+            }
             if (best.valid && ! a.manual)
                 text << "Sum with the main array:  as recorded " << db (best.asRecordedDb) << " (bumps and dips " << juce::String (best.asRecordedRippleDb, 1) << " dB),  now "
                      << db (a.useDb) << " (" << juce::String (a.useRippleDb, 1) << " dB)";

@@ -248,6 +248,50 @@ int main (int argc, char** argv)
         { auto sc = hub.getScene(); sc.balance = 1.0; hub.setScene (sc); }
     }
 
+    // Claps, analysed apart from the music. Someone claps every second and a half where the
+    // piano stands: the close pair hears each clap 6 and 5.5 ms before main L, the tail microphone
+    // 3.25 ms before, main R a quarter of a millisecond after main L. Each is found to a few
+    // hundredths of a millisecond, the stranger hears none, and nothing that was applied moves.
+    {
+        const int total = (int) quiet.signal[0].size();
+        const auto samples = [&] (double ms) { return (int) std::lround (ms * 0.001 * sr); };
+        std::vector<float> train ((size_t) total, 0.0f);
+        std::mt19937 rng (9);
+        std::normal_distribution<float> g (0.0f, 1.0f);
+        for (double at = 1.5; at < seconds - 1.0; at += 1.5)
+            for (int i = 0, start = (int) (at * sr); i < (int) (0.25 * sr); ++i)
+                train[(size_t) (start + i)] += g (rng) * (0.5f * std::exp (-(float) i / (float) (0.001 * sr)) + (i > 30 ? 0.03f * std::exp (-(float) i / (float) (0.08 * sr)) : 0.0f));
+        auto clapped = quiet;
+        const int ahead[5] = { samples (6.0), samples (5.5), samples (3.25), 0, -samples (0.25) }; // close L, close R, tail, main L, main R
+        for (int mic = 0; mic < 5; ++mic)
+            for (int i = 0; i < total; ++i)
+            {
+                const int from = i + ahead[mic];
+                clapped.signal[(size_t) mic][(size_t) i] = (from >= 0 && from < total ? train[(size_t) from] : 0.0f) + 0.0002f * g (rng);
+            }
+        const double before = info (closePair).applied.delayLms;
+        hub.startClaps();
+        play (clapped);
+        hub.stopClaps();
+        const auto c = info (closePair), t = info (tail), s = info (stranger);
+        const auto ms = [&] (const ClapMeasure& m) { return -1000.0 * m.lag / sr; };
+        const double closeWant = 1000.0 * 0.5 * (ahead[0] + ahead[1]) / sr, tailWant = 1000.0 * ahead[2] / sr, rightMore = 1000.0 * -ahead[4] / sr;
+        std::printf ("  claps: %d heard. Close pair %.3f ms before main L (want %.3f) over %d claps, within %.3f ms; %.3f before main R. Tail %.3f (want %.3f). Stranger: %d\n",
+                     hub.clapsHeard(), ms (c.results.clap[0]), closeWant, c.results.clap[0].count, 1000.0 * c.results.clap[0].spread / sr, ms (c.results.clap[2]), ms (t.results.clap[0]), tailWant, s.results.clap[0].count);
+        check (hub.clapsHeard() >= 15 && c.results.clap[0].count >= 15 && std::abs (ms (c.results.clap[0]) - closeWant) < 0.03 && 1000.0 * c.results.clap[0].spread / sr < 0.05
+                   && std::abs (ms (c.results.clap[2]) - (closeWant + rightMore)) < 0.03 && std::abs (ms (t.results.clap[0]) - tailWant) < 0.03
+                   && ! s.results.clap[0].valid() && ! s.results.clap[2].valid(),
+               "claps: each microphone's distance from the clap is read to a few hundredths of a millisecond");
+        check (clapBeside (c) != nullptr && std::abs (info (closePair).applied.delayLms - before) < 1.0e-9 && c.results.best.valid,
+               "claps: kept beside the analysis of the music, which they leave as it was");
+        hub.resetAnalysis();
+        check (info (closePair).results.clap[0].valid() && ! info (closePair).results.best.valid, "claps: resetting the analysis of the music leaves them in place");
+        // The music's analysis back, for what follows.
+        hub.startAnalysis();
+        play (loud);
+        hub.stopAnalysis();
+    }
+
     // The delay stays the user's to set.
     const double measured = info (closePair).applied.delayLms;
     edit (closePair, [] (MicState& m) { m.manualDelay = true; m.manualDelayMs = 5.25; });

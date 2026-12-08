@@ -38,6 +38,7 @@ private:
     int selected = -1, groupFilter = -1;
 
     juce::Label title { {}, "ArrayLab" }, status, hint;
+    juce::TextButton clapButton { "Claps" };
     juce::TextButton analyseButton { "Analyze" }, resetButton { "Reset analysis" }, stageTab { "Stage" }, alignTab { "Mix" }, detailTab { "Detail" }, checkTab { "Check" },
                      addGroupButton { "+ Group" }, copyButton { "Copy report" }, lockButton { "Lock all" }, exportButton { "Export" },
                      shotButtons[3] { juce::TextButton ("A"), juce::TextButton ("B"), juce::TextButton ("C") };

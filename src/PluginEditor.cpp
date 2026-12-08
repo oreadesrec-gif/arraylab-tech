@@ -35,6 +35,12 @@ ArrayLabEditor::ArrayLabEditor (ArrayLabProcessor& p)
         addAndMakeVisible (c);
 
     analyseButton.onClick = [this] { if (hub.isAnalysing()) hub.stopAnalysis(); else hub.startAnalysis(); timerCallback(); };
+    // Claps: an analysis of its own, kept beside the music's and applied to nothing by itself.
+    addAndMakeVisible (clapButton);
+    clapButton.setTooltip ("Analyse claps, apart from the music: press, then play the part of the take where someone clapped at each instrument's place. "
+                           "What the claps say of each microphone is shown beside what the music gave (Measure column, and the panel on the right). "
+                           "Nothing is changed: to use a clap's delay, choose Claps in the Treat menu of the strip.");
+    clapButton.onClick = [this] { if (hub.isClapping()) hub.stopClaps(); else hub.startClaps(); timerCallback(); };
     resetButton.onClick = [this] { hub.resetAnalysis(); timerCallback(); };
     lockButton.onClick = [this] { hub.setAllLocked (lockButton.getButtonText() == "Lock all"); timerCallback(); };
     bypassButton.onClick = [this] { hub.setBypassed (bypassButton.getToggleState()); };
@@ -117,7 +123,7 @@ ArrayLabEditor::ArrayLabEditor (ArrayLabProcessor& p)
 
     setResizable (true, true);
     setResizeLimits (1280, 560, 2600, 1800);
-    setSize (1360, 800);
+    setSize (1400, 800);
     startTimerHz (10);
     timerCallback();
 }
@@ -181,6 +187,9 @@ void ArrayLabEditor::timerCallback()
     const bool analysing = hub.isAnalysing();
     analyseButton.setButtonText (analysing ? "Stop   " + timeText (hub.analysedSeconds()) : "Analyze");
     analyseButton.setColour (juce::TextButton::buttonColourId, analysing ? ui::bad.darker (0.3f) : ui::accent.darker (0.5f));
+    const bool clapping = hub.isClapping();
+    clapButton.setButtonText (clapping ? "Stop  " + juce::String (hub.clapsHeard()) : "Claps");
+    clapButton.setColour (juce::TextButton::buttonColourId, clapping ? ui::bad.darker (0.3f) : ui::panel2);
     bypassButton.setToggleState (hub.bypassed(), juce::dontSendNotification);
     lockButton.setButtonText (anyOther && allLocked ? "Unlock all" : "Lock all");
     lockButton.setEnabled (anyOther);
@@ -192,6 +201,8 @@ void ArrayLabEditor::timerCallback()
 
     juce::String h;
     if (! anyMain)                          h = "Start here: select the track of your main pair and set its Role to Main pair (stereo track), or Main L / Main R / Main C on mono tracks.";
+    else if (clapping)                      h = anyPlaying ? "Listening for claps: " + juce::String (hub.clapsHeard()) + " heard at the main array so far. Play the claps made at each instrument's place, then press Stop. Nothing is applied."
+                                                           : juce::String ("Waiting for playback: play the part of the take where someone clapped at each instrument's place.");
     else if (analysing && ! anyPlaying)     h = anyTimeline ? "Waiting for playback: press play on a passage where everyone is heard." : "Waiting for playback (the host has not sent a timeline position yet).";
     else if (analysing)                     h = "Analysing the music... let it run 20 seconds or more, then press Stop. Nothing is applied until you stop.";
     else if (! anyResult)                   h = "Press Analyze, then play the music. The result stays until you press Reset analysis.";
@@ -281,7 +292,7 @@ juce::String ArrayLabEditor::buildReport() const
         for (int c = 0; c < Clarity::numBands; ++c) text << (c > 0 ? "/" : "") << juce::String (v[c], decimals);
         return text;
     };
-    s << "ArrayLab 1.5 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.6 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %, balance " << juce::String (scene.balance * 100.0, 0) << " %";
     if (const auto found = hub.getBalance(); found.valid)
     {
@@ -314,9 +325,19 @@ juce::String ArrayLabEditor::buildReport() const
               << " stay pol " << b.stay.polarity << " " << juce::String (b.stay.fullDb, 2) << "/" << juce::String (b.stay.rippleDb, 2)
               << " behind " << juce::String (1000.0 * b.behind.lag / m.sampleRate, 2) << "ms pol " << b.behind.polarity << " " << juce::String (b.behind.fullDb, 2) << "/" << juce::String (b.behind.rippleDb, 2)
               << " cuts " << perBand (m.applied.clarityDb, 1) << " repeats " << perBand (b.repeats, 2)
+              << " = " << juce::String (std::abs (1000.0 * b.lag / m.sampleRate) * 0.001 * speedOfSound (scene.tempC), 2) << "m"
               << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
               << " others " << b.others << " asRecorded " << juce::String (b.othersAsRecordedDb, 2) << " linedUp " << juce::String (b.othersDb, 2)
               << " first " << juce::String (1000.0 * b.firstLag / m.sampleRate, 3) << "ms " << juce::String (b.firstGainDb, 2);
+        // Claps, analysed apart: against main L, C and R, as lag in ms : claps : spread in ms.
+        if (! main (m) && (m.results.clap[0].valid() || m.results.clap[1].valid() || m.results.clap[2].valid()))
+        {
+            s << "\tclaps";
+            for (int r = 0; r < 3; ++r)
+                if (const auto& c = m.results.clap[r]; c.valid())
+                    s << " [" << r << "] " << juce::String (1000.0 * c.lag / m.sampleRate, 3) << "ms:" << c.count << ":" << juce::String (1000.0 * c.spread / m.sampleRate, 3)
+                      << (c.polarity < 0 ? ":inv" : "") << ":" << juce::String (c.quality, 2);
+        }
         if (! main (m) && m.results.numOptions > 0)
         {
             s << "\toptions";
@@ -420,6 +441,8 @@ void ArrayLabEditor::resized()
     auto top = area.removeFromTop (32);
     title.setBounds (top.removeFromLeft (100));
     analyseButton.setBounds (top.removeFromLeft (116));
+    top.removeFromLeft (6);
+    clapButton.setBounds (top.removeFromLeft (70));
     top.removeFromLeft (6);
     resetButton.setBounds (top.removeFromLeft (110));
     top.removeFromLeft (6);

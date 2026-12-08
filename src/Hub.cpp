@@ -1090,8 +1090,150 @@ void Hub::placeFromAnalysis (int slot)
 }
 
 //==============================================================================
+void Hub::startClaps()
+{
+    stopAnalysis();
+    const juce::ScopedLock al (analysisLock);
+    const juce::ScopedLock l (stateLock);
+    for (auto& s : slots)
+    {
+        if (s.state.measureLocked) continue;
+        for (auto& c : s.results.clap) c = {};
+        for (auto& ref : s.claps) for (auto& c : ref) c.clear();
+    }
+    heardClaps.clear();
+    clapPos = -1;
+    clapCount = 0;
+    clapping = true;
+    ++changes;
+}
+
+void Hub::stopClaps()
+{
+    clapping = false;
+    ++changes;
+}
+
+/** Every clap the main array hears is looked for in every microphone: where the clap as the
+    reference heard it shows in the microphone's own signal, to a fraction of a sample. */
+void Hub::analyseClaps()
+{
+    const juce::ScopedLock al (analysisLock);
+    if (! clapping.load())
+        return;
+
+    int clock = -1;
+    std::vector<Target> list;
+    {
+        const juce::ScopedLock l (stateLock);
+        for (int i = 0; i < maxSlots; ++i)
+        {
+            auto& s = slots[(size_t) i];
+            if (! s.active.load()) continue;
+            if (clock < 0 && s.playing.load() && s.sampleRate.load() > 0.0) clock = i;
+            if (! isMain (s.state.role) && ! s.state.measureLocked)
+                list.push_back (targetFor (i));
+        }
+    }
+    if (clock < 0 || list.empty())
+        return;
+
+    auto& ck = slots[(size_t) clock];
+    const double sr = ck.sampleRate.load();
+    prepareFrame (sr);
+    lastRate = sr;
+    const int n = frameSize;
+    if (clapMatcher == nullptr || clapMatcher->size() != n)
+    {
+        clapMatcher = std::make_unique<ClapMatcher> (n);
+        clapReference.assign ((size_t) n, 0.0f);
+        clapTarget.assign ((size_t) n, 0.0f);
+    }
+    const auto end = ck.writeEnd.load() - (juce::int64) (sr * 0.1), start = ck.runStart.load();
+    if (clapPos < start || clapPos > end || end - clapPos > ck.ringSize - 3 * n)
+    {
+        clapPos = juce::jmax (start, end - n);
+        heardClaps.clear();
+    }
+
+    // The main microphones that serve as references: each hears the clap in its own time.
+    std::vector<int> keys;
+    for (auto& t : list)
+        for (int r = 0; r < 3; ++r)
+            if (t.refs.slot[r] >= 0 && t.refs.slot[r] != t.slot && std::find (keys.begin(), keys.end(), t.refs.key (r)) == keys.end())
+                keys.push_back (t.refs.key (r));
+    if (keys.empty())
+        return;
+
+    // Claps are looked for in the middle half of each frame; frames overlap by half, so every
+    // moment is the middle of one of them.
+    std::vector<int> found;
+    for (int pass = 0; pass < 4 && clapPos + n <= end; ++pass, clapPos += n / 2)
+        for (int key : keys)
+            if (readFrame (slots[(size_t) (key / 2)], key % 2, clapPos, n, clapReference.data()))
+            {
+                findClaps (clapReference.data(), n, sr, n / 4, 3 * n / 4, found);
+                for (int at : found) heardClaps.push_back ({ key, clapPos + at });
+            }
+
+    bool any = false;
+    for (size_t i = 0; i < heardClaps.size();)
+    {
+        const auto clap = heardClaps[i];
+        const auto from = clap.at - n / 2;
+        if (from + n > end) { ++i; continue; } // what follows it has not all been played yet
+        heardClaps.erase (heardClaps.begin() + (std::ptrdiff_t) i);
+        if (from < start || ! readFrame (slots[(size_t) (clap.key / 2)], clap.key % 2, from, n, clapReference.data()))
+            continue;
+        clapMatcher->setReference (clapReference.data(), n / 2, sr);
+        for (auto& t : list)
+            for (int r = 0; r < 3; ++r)
+            {
+                if (t.refs.slot[r] < 0 || t.refs.slot[r] == t.slot || t.refs.key (r) != clap.key) continue;
+                const auto range = rangeFor (t.role, sr);
+                for (int ch = 0; ch < (t.pair ? 2 : 1); ++ch)
+                    if (readFrame (slots[(size_t) t.slot], ch, from, n, clapTarget.data()))
+                    {
+                        double lag = 0.0, quality = 0.0;
+                        int polarity = 1;
+                        if (clapMatcher->match (clapTarget.data(), range.minLag, range.maxLag, lag, quality, polarity))
+                        {
+                            slots[(size_t) t.slot].claps[r][ch].add (lag, quality, polarity);
+                            any = true;
+                        }
+                    }
+            }
+        if (clap.key == keys.front()) ++clapCount;
+        ++changes;
+    }
+    if (! any)
+        return;
+
+    const juce::ScopedLock l (stateLock);
+    for (auto& t : list)
+    {
+        auto& s = slots[(size_t) t.slot];
+        for (int r = 0; r < 3; ++r)
+        {
+            auto m = s.claps[r][0].measure();
+            // A stereo spot is one block: the middle of its two capsules, as for its delay.
+            if (const auto right = s.claps[r][1].measure(); t.pair && m.valid() && right.valid())
+            {
+                m.lag = 0.5 * (m.lag + right.lag);
+                m.spread = juce::jmax (m.spread, right.spread);
+                m.count = juce::jmin (m.count, right.count);
+                m.quality = juce::jmin (m.quality, right.quality);
+            }
+            s.results.clap[r] = m;
+        }
+    }
+    ++changes;
+}
+
+//==============================================================================
 void Hub::startAnalysis()
 {
+    clapping = false; // one analysis at a time
     analysing = true;
     ++changes;
 }
@@ -1127,7 +1269,13 @@ void Hub::resetAnalysis()
     const juce::ScopedLock l (stateLock);
     for (auto& s : slots)
         if (! s.state.measureLocked) // locked measurements survive a reset
+        {
+            // ...and so do the claps: they are an analysis of their own, redone when claps are analysed again.
+            ClapMeasure claps[3];
+            std::copy (std::begin (s.results.clap), std::end (s.results.clap), claps);
             s.results = {};
+            std::copy (std::begin (claps), std::end (claps), s.results.clap);
+        }
     detailData = {};
     {
         const juce::ScopedLock ml (modelLock);
@@ -1171,6 +1319,7 @@ void Hub::run()
     while (! threadShouldExit())
     {
         analyse();
+        analyseClaps();
         reread();
         detail();
         check();
@@ -3047,6 +3196,16 @@ juce::ValueTree Hub::saveInstance (int slot) const
             res.setProperty ("balance", pack (s.results.balanceDb, Clarity::numBands), nullptr);
         }
         res.setProperty ("stabilityWindows", s.results.stabilityWindows, nullptr);
+        {
+            float v[15];
+            for (int r = 0; r < 3; ++r)
+            {
+                const auto& c = s.results.clap[r];
+                v[5 * r] = (float) c.count; v[5 * r + 1] = (float) c.lag; v[5 * r + 2] = (float) c.spread; v[5 * r + 3] = (float) c.polarity; v[5 * r + 4] = (float) c.quality;
+            }
+            if (s.results.clap[0].valid() || s.results.clap[1].valid() || s.results.clap[2].valid())
+                res.setProperty ("claps", pack (v, 15), nullptr);
+        }
         res.setProperty ("stabilitySpread", s.results.stabilitySpread, nullptr);
         for (int r = 0; r < kNumRefs; ++r)
         {
@@ -3179,6 +3338,13 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         if (! old)
             unpack (res.getProperty ("trim").toString(), r.phaseTrim, kFineBands);
         r.stabilityWindows = res.getProperty ("stabilityWindows", 0);
+        if (res.hasProperty ("claps"))
+        {
+            float v[15];
+            unpack (res.getProperty ("claps").toString(), v, 15);
+            for (int c = 0; c < 3; ++c)
+                r.clap[c] = { (int) std::lround (v[5 * c]), v[5 * c + 1], v[5 * c + 2], v[5 * c + 3] < 0.0f ? -1 : 1, v[5 * c + 4] };
+        }
         r.stabilitySpread = res.getProperty ("stabilitySpread", 0.0);
         if (res.hasProperty ("best"))
         {

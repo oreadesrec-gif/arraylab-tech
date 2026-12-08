@@ -7,6 +7,7 @@
 #include "Clarity.h"
 #include "PhaseSync.h"
 #include "SumModel.h"
+#include "Clap.h"
 #include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
@@ -776,6 +777,66 @@ static bool sumCase (const Fft& fft)
                    "a phase that leaps from band to band: %.1f deg followed; a gentle one: within %.1f deg, and a click lasts %.2f ms against %.2f", leapMost, gentleOff, through, click) && ok;
 }
 
+// Claps, measured apart from the music: five of them in a room (each with a reflection and a
+// tail), heard by a microphone 4.3 ms before the reference, upside down, duller, with a
+// reflection of its own. And a microphone in another room, which never heard them.
+static bool clapCase()
+{
+    const int len = (int) (kRate * 6.5);
+    std::mt19937 rng (77);
+    std::normal_distribution<float> g (0.0f, 1.0f);
+    std::vector<float> claps ((size_t) len, 0.0f), reference ((size_t) len), stranger ((size_t) len);
+    for (double at : { 1.0, 2.1, 3.0, 4.2, 5.1 })
+    {
+        const int start = (int) (at * kRate);
+        for (int i = 0; i < (int) (0.3 * kRate) && start + i < len; ++i)
+        {
+            const float click = std::exp (-(float) i / 48.0f), tail = 0.08f * std::exp (-(float) i / 3800.0f);
+            claps[(size_t) (start + i)] += g (rng) * (click + (i > 20 ? tail : 0.0f));
+        }
+    }
+    for (int i = 0; i < len; ++i)
+    {
+        reference[(size_t) i] = claps[(size_t) i] + (i >= 432 ? 0.5f * claps[(size_t) i - 432] : 0.0f) + 0.0003f * g (rng); // a reflection 9 ms on
+        stranger[(size_t) i] = 0.05f * g (rng);
+    }
+    const double trueLag = -206.4; // 4.3 ms earlier
+    auto close = delayed (claps, trueLag);
+    {
+        float lp = 0.0f;
+        const float k = (float) (1.0 - std::exp (-2.0 * kPi * 7000.0 / kRate));
+        std::vector<float> dull (close.size());
+        for (size_t i = 0; i < close.size(); ++i) { lp += k * (close[i] - lp); dull[i] = lp; }
+        for (size_t i = 0; i < close.size(); ++i) close[i] = -(dull[i] + (i >= 144 ? 0.6f * dull[i - 144] : 0.0f)) + 0.0003f * g (rng); // its own reflection 3 ms on
+    }
+
+    ClapMatcher matcher (kFrame);
+    ClapCollector heard, elsewhere;
+    std::vector<int> found;
+    std::vector<float> frame ((size_t) kFrame);
+    int clapsFound = 0;
+    for (int p = 0; p + kFrame <= len; p += kHop)
+    {
+        findClaps (reference.data() + p, kFrame, kRate, kFrame / 4, 3 * kFrame / 4, found);
+        for (int at : found)
+        {
+            const int from = p + at - kFrame / 2;
+            if (from < 0 || from + kFrame > len) continue;
+            ++clapsFound;
+            matcher.setReference (reference.data() + from, kFrame / 2, kRate);
+            double lag = 0.0, quality = 0.0;
+            int polarity = 1;
+            if (matcher.match (close.data() + from, -0.175 * kRate, 0.003 * kRate, lag, quality, polarity)) heard.add (lag, quality, polarity);
+            if (matcher.match (stranger.data() + from, -0.175 * kRate, 0.175 * kRate, lag, quality, polarity)) elsewhere.add (lag, quality, polarity);
+        }
+    }
+    const auto m = heard.measure(), none = elsewhere.measure();
+    // (The duller microphone is also a touch later: its low-pass holds the clap back by about half a sample.)
+    const bool ok = clapsFound == 5 && m.count == 5 && std::abs (m.lag - trueLag) < 0.6 && m.spread < 0.2 && m.polarity == -1 && m.quality > 0.4 && none.count == 0;
+    return report ("claps", ok, "%d claps found, %d matched: %.2f samples (want %.1f), within %.2f, polarity %+d, alike %.2f; stranger: %d",
+                   clapsFound, m.count, m.lag, trueLag, m.spread, m.polarity, m.quality, none.count);
+}
+
 int main()
 {
     Fft fft (kFrame);
@@ -805,5 +866,6 @@ int main()
     ok &= clarityCase();
     ok &= togetherCase();
     ok &= sumCase (fft);
+    ok &= clapCase();
     return ok ? 0 : 1;
 }

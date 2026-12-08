@@ -7,6 +7,7 @@
 #include "Clarity.h"
 #include "PhaseSync.h"
 #include "SumModel.h"
+#include "Clap.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -183,6 +184,9 @@ struct MicResults
     float sumTakeOut[kFineBands] {};
     double sumLag = 0.0;
     float balanceDb[Clarity::numBands] {};
+    // Hand claps, analysed apart from the music and kept beside it: what they say of this
+    // microphone against main L, C and R (a stereo spot as one block, like its delay).
+    ClapMeasure clap[3];
     int stabilityWindows = 0;           // the delay re-measured on successive stretches of music...
     double stabilitySpread = 0.0;       // ...and how much it moved between them, in samples
 
@@ -249,6 +253,18 @@ struct MicInfo
     bool canPan() const noexcept       { return numOut == 2 && ! isMain (state.role); }
     bool panIsOn() const noexcept      { return canPan() && (isStereoPair() ? state.pairPanOn : state.panOn); }
 };
+
+/** The claps to set beside what the music gave: against the main microphone the delay in use
+    leans on, or failing that the one where the claps showed best. Null when there are none. */
+inline const ClapMeasure* clapBeside (const MicInfo& m) noexcept
+{
+    if (m.applied.ref >= 0 && m.applied.ref < 3 && m.results.clap[m.applied.ref].valid())
+        return &m.results.clap[m.applied.ref];
+    const ClapMeasure* best = nullptr;
+    for (auto& c : m.results.clap)
+        if (c.valid() && (best == nullptr || c.quality > best->quality)) best = &c;
+    return best;
+}
 
 /** How the microphones add up, with and without the corrections. Levels are those
     reaching the plugins (before the mixer's faders). */
@@ -378,6 +394,14 @@ public:
     void startAnalysis();
     void stopAnalysis();
     void resetAnalysis();
+
+    /** Claps, apart from the music: play the part of the take where someone clapped at each
+        instrument's place. Each clap heard by the main array is looked for in every microphone;
+        what is found is kept beside the analysis of the music, and changes nothing by itself. */
+    void startClaps();
+    void stopClaps();
+    bool isClapping() const noexcept                  { return clapping.load(); }
+    int clapsHeard() const noexcept                   { return clapCount.load(); }
     bool isAnalysing() const noexcept                 { return analysing.load(); }
     double analysedSeconds() const noexcept           { return analysedTime.load(); }
     void placeFromAnalysis (int slot);
@@ -440,6 +464,7 @@ private:
         std::unique_ptr<FrameSpectrum> spectrum[2];  // its own spectra, kept while it is compared with its neighbours
         bool heard[2] { false, false };
         DelayEstimator shortTerm; // restarted every few seconds, to see whether the delay holds
+        ClapCollector claps[3][2]; // its claps against main L, C and R, for each of its capsules
         int shortTermRef = -1;
         OnsetEstimator onset[3];                     // its note attacks against those of main L, C, R
         int onsetRef[3] { -1, -1, -1 };
@@ -486,6 +511,7 @@ private:
 
     void run() override;
     void analyse();
+    void analyseClaps();
     void readout (const Target&, double sampleRate);
     void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, const ArrivalResult* attacks, Benefit& best);
     std::vector<const DelayEstimator*> judgesFor (const Target&) const;
@@ -512,6 +538,14 @@ private:
     juce::CriticalSection stateLock, analysisLock, registerLock;
     Scene scene;
     std::atomic<bool> analysing { false }, resetRequested { false }, bypassAll { false }, matchOn { false };
+    std::atomic<bool> clapping { false };
+    std::atomic<int> clapCount { 0 };
+    // claps: analysis thread
+    struct HeardClap { int key; juce::int64 at; };
+    std::vector<HeardClap> heardClaps;      // claps found in a reference, waiting for what follows them to have been played
+    juce::int64 clapPos = -1;
+    std::unique_ptr<ClapMatcher> clapMatcher;
+    std::vector<float> clapReference, clapTarget;
     std::atomic<float> matchGain { 1.0f };
     std::atomic<int> precisionMode { 0 }, soloSlot { -1 }, activeSnapshot { 0 };
     std::atomic<double> analysedTime { 0.0 }, sessionShift { 0.0 };

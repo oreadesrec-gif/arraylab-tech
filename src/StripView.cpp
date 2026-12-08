@@ -37,6 +37,16 @@ public:
         bar (delay, -20.0, 200.0, 0.001, " ms"); // below zero: a mic advanced, by delaying every other track
         bar (rotation, -180.0, 180.0, 1.0, juce::String::fromUTF8 (" \xc2\xb0"));
         delay.setNumDecimalPlacesToDisplay (3);
+        // A delay is also a distance: the way sound goes in that time, at the session's temperature.
+        // Either can be typed: "3.5 m" sets the delay sound takes over three and a half metres.
+        delay.setTextValueSuffix ({}); // both units are written out below
+        delay.textFromValueFunction = [this] (double ms) { return juce::String (ms, 3) + " ms  " + juce::String (std::abs (ms) * metresPerMs, 2) + " m"; };
+        delay.valueFromTextFunction = [this] (const juce::String& typed)
+        {
+            const auto text = typed.trim().toLowerCase();
+            const double number = text.getDoubleValue();
+            return text.endsWith ("m") && ! text.contains ("ms") ? number / metresPerMs : number;
+        };
 
         // The delay shown is the one applied. Move it, or type a value, and it is yours: the
         // analysis no longer decides it until Auto is pressed again.
@@ -55,11 +65,15 @@ public:
             menu.addItem (4, "Phase only:  no delay; its polarity, and the phase turn if you use it", true, free && strategy == Strategy::phaseOnly);
             menu.addSeparator();
             menu.addItem (5, "By hand:  hold the delay at " + juce::String (shown, 3) + " ms (drag or type to change it)", true, manual);
+            if (hasClap)
+                menu.addItem (6, "Claps:  hold it where the claps put it, " + juce::String (clapMs, 3) + " ms (" + juce::String (std::abs (clapMs) * metresPerMs, 2) + " m)",
+                              true, manual && std::abs (shown - clapMs) < 0.0005);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&automatic),
                                 [safe = juce::Component::SafePointer<Row> (this), byHand] (int choice)
                                 {
                                     if (safe == nullptr || choice == 0) return;
                                     if (choice == 5) { byHand (safe->shown); return; }
+                                    if (choice == 6) { byHand (safe->clapMs); return; }
                                     const auto wanted = choice == 2 ? Strategy::align : choice == 3 ? Strategy::behind : choice == 4 ? Strategy::phaseOnly : Strategy::automatic;
                                     safe->edit ([wanted] (MicState& m) { m.manualDelay = false; m.offsetMs = 0.0; m.strategy = wanted; });
                                 });
@@ -112,7 +126,7 @@ public:
         addAndMakeVisible (plus);
     }
 
-    void update (const MicInfo& info, bool isSelected, int soloSlot)
+    void update (const MicInfo& info, bool isSelected, int soloSlot, double speedOfSoundHere)
     {
         const juce::ScopedValueSetter<bool> guard (refreshing, true);
         slot = info.index;
@@ -153,8 +167,12 @@ public:
         shown = std::abs (a.delayLms) >= std::abs (a.delayRms) ? a.delayLms : a.delayRms;
         manual = m.manualDelay;
         offset = ! manual && std::abs (m.offsetMs) > 1.0e-6; // nudged in an earlier version, which kept it as an offset
+        metresPerMs = 0.001 * speedOfSoundHere;
         if (! delay.isMouseButtonDown (true) && ! delay.hasKeyboardFocus (true))
+        {
             delay.setValue (shown, juce::dontSendNotification);
+            delay.updateText(); // the same delay is another distance when the temperature changes
+        }
         // Always the user's to move, measured or not.
         const bool usable = m.enabled && m.delayOn;
         delay.setEnabled (usable);
@@ -236,6 +254,23 @@ public:
                                                         : juce::String())
                            + a.note);
 
+        // Claps, where some were analysed: what they say beside what the music gave.
+        const auto* claps = clapBeside (info);
+        hasClap = claps != nullptr && rate > 0.0;
+        if (hasClap)
+        {
+            clapMs = -1000.0 * claps->lag / rate;
+            const bool music = best.valid && best.measured;
+            const double musicMs = -1000.0 * best.lag / rate, apart = musicMs - clapMs;
+            steady.setText (music ? "clap " + juce::String (apart >= 0.0 ? "+" : "") + juce::String (apart, 2) : "clap " + juce::String (clapMs, 2), juce::dontSendNotification);
+            steady.setColour (juce::Label::textColourId, ! music ? ui::text : std::abs (apart) <= 0.15 ? ui::good : std::abs (apart) <= 0.5 ? ui::text : ui::warn);
+            steady.setTooltip ("Claps: " + juce::String (clapMs, 3) + " ms (" + juce::String (std::abs (clapMs) * metresPerMs, 2) + " m), " + juce::String (claps->count)
+                               + (claps->count == 1 ? " clap" : " claps") + juce::String::fromUTF8 (" within Â± ") + juce::String (1000.0 * claps->spread / rate, 3) + " ms"
+                               + (claps->polarity < 0 ? ", upside down against the main array" : "") + ". "
+                               + (music ? "The music reads " + juce::String (musicMs, 3) + " ms: " + juce::String (std::abs (apart), 2) + (apart >= 0.0 ? " ms more. " : " ms less. ") : juce::String ("The music gave no arrival. "))
+                               + "A clap tells the path from where the hands were; an instrument is wider than that. Treat > Claps holds the delay where the claps put it.");
+        }
+
         solo.setToggleState (soloSlot == slot, juce::dontSendNotification);
         lock.setToggleState (m.measureLocked, juce::dontSendNotification);
         repaint();
@@ -289,6 +324,8 @@ private:
     std::function<void (int)> onSelect;
     int slot = -1;
     double rate = 48000.0, shown = 0.0, suggested = 0.0, suggestedPivot = 250.0, suggestedTrim = 0.0;
+    double metresPerMs = 0.3434, clapMs = 0.0;
+    bool hasClap = false;
     bool selected = false, refreshing = false, manual = false, offset = false;
     Strategy strategy = Strategy::automatic;
     juce::Colour colour;
@@ -405,7 +442,7 @@ void StripView::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
 
     const int solo = hub.solo();
     for (int i = 0; i < shown.size(); ++i)
-        rows[i]->update (shown.getReference (i), shown.getReference (i).index == selectedSlot, solo);
+        rows[i]->update (shown.getReference (i), shown.getReference (i).index == selectedSlot, solo, speedOfSound (scene.tempC));
     resized();
 }
 
@@ -443,7 +480,7 @@ void StripView::paint (juce::Graphics& g)
     title (Columns::name, 150, "Microphone");
     title (Columns::on, 40, "Mic");
     title (Columns::gain, 64, "To gain");
-    title (Columns::delayIn, 180, "Delay  (drag or type; -/+)");
+    title (Columns::delayIn, 210, "Delay, ms and m  (drag or type)");
     title (Columns::automatic, 60, "Treat");
     title (Columns::polarityIn, 64, "Polarity");
     title (Columns::rotationIn, 110, "Phase turn");
