@@ -32,7 +32,7 @@ public:
 
 private:
     // A row is shown only when every condition it needs holds for the selected microphone.
-    enum Need { always = 0, notMain = 1, pairOnly = 2, mainOnly = 4, canPan = 8, stereoTrack = 16, cannotPan = 32, monoPan = 64 };
+    enum Need { always = 0, notMain = 1, pairOnly = 2, mainOnly = 4, canPan = 8, stereoTrack = 16, cannotPan = 32, monoPan = 64, canSplit = 128 };
     enum Where { inStage = 1, inMix = 2, inCheck = 4, inDetail = 8, everywhere = 15 };
     struct Row { juce::Label* label; juce::Component* control; int height; int need; int views; };
 
@@ -67,8 +67,8 @@ private:
     juce::ComboBox *role, *groupBox, *pattern, *arrayType, *arrayPattern, *panLaw, *alignTo, *precision, *partnerBox;
     juce::Array<int> partnerSlots;
     juce::Slider *x, *y, *z, *angle, *sourceDistance, *pairSpacing, *pairAngle, *pan, *pairWidth, *phaseAmount, *phaseLow, *phaseHigh, *phaseRotation,
-                 *phasePivot, *mixLevel, *spacing, *arrayAngle, *forward, *arrayHeight, *rotation, *temperature;
-    juce::ToggleButton *delayOn, *polarityOn, *phaseOn, *panOn, *monoSource, *followPlan, *timeDifference, *measureLock, *allowAdvance, *rotationOn;
-    juce::Label *roleHelp, *measured, *note, *arrayHeader, *panStatus, *summary;
+                 *phasePivot, *mixLevel, *balanceShare, *clarityShare, *spacing, *arrayAngle, *forward, *arrayHeight, *rotation, *temperature;
+    juce::ToggleButton *delayOn, *polarityOn, *phaseOn, *panOn, *monoSource, *followPlan, *timeDifference, *measureLock, *allowAdvance, *rotationOn, *followBus;
+    juce::Label *roleHelp, *measured, *note, *arrayHeader, *panStatus, *summary, *levelText;
     double suggestedPivot = 250.0, suggestedTrim = 0.0;
 };

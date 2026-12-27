@@ -65,7 +65,17 @@ Inspector::Inspector (Hub& h) : hub (h)
     note = &help ({}, notMain, 76);
     note->setColour (juce::Label::textColourId, ui::warn);
     showIn = inMix;
-    help ("Everything is set on the strips. Stage has the position and the pan, Detail the measurement and the finer settings.", notMain, 44);
+    header ("ITS OWN DOSE", notMain);
+    balanceShare = &slider ("Balance", 0.0, 100.0, 1.0, " %", mic, notMain);
+    clarityShare = &slider ("Clarity", 0.0, 100.0, 1.0, " %", mic, notMain);
+    for (auto* s : { balanceShare, clarityShare }) s->setColour (juce::Slider::trackColourId, ui::good.withAlpha (0.35f));
+    help ("How much of the session's Balance and Clarity this microphone takes. 0 %: it is spared, and keeps all its body.", notMain, 32);
+
+    header ("ITS LEVEL IN THE MIX", notMain);
+    followBus = &toggle (mic, notMain);
+    followBus->setButtonText ("As the mix bus hears it");
+    mixLevel = &slider ("By hand", -40.0, 12.0, 0.5, " dB", mic, notMain);
+    levelText = &help ({}, notMain, 32);
 
     //==========================================================================
     // Beside the plan: where it is, and where it sits in the image.
@@ -106,9 +116,6 @@ Inspector::Inspector (Hub& h) : hub (h)
     followPlan = &toggle (mic, canPan);
     followPlan->setButtonText ("Follow the plan");
     help (juce::String::fromUTF8 ("Ticked, Position follows the mic on the plan: straight ahead of the main array is centre, 45\xc2\xb0 to one side is fully that side. Move the slider to set it by hand."), canPan, 58);
-    timeDifference = &toggle (mic, monoPan);
-    timeDifference->setButtonText ("Line up left and right separately in time");
-    help ("Left is timed on main L and right on main R, instead of both on one reference. Subtle; try it with a spaced main pair.", monoPan, 44);
 
     arrayHeader = &header ("THE MAIN ARRAY", mainOnly);
     help ("The reference everything else is aligned to. It is never delayed or changed.", mainOnly);
@@ -137,6 +144,9 @@ Inspector::Inspector (Hub& h) : hub (h)
     header ("DELAY AND POLARITY", notMain);
     alignTo = &combo ("Line up with", { "Automatic: where its notes arrive", "The first arrival at the main array", "Nearest main mic", "Main L", "Main C", "Main R", "Average of L and R", "Sum of the main array" }, mic, notMain);
     delayOn = &toggle (mic, notMain);
+    timeDifference = &toggle (mic, canSplit);
+    timeDifference->setButtonText ("Left and right each with its own delay");
+    help ("The left side arrives with main L and the right side with main R: a stereo spot sends each capsule to its own side, a mono one goes to both by two delays.", canSplit, 44);
     polarityOn = &toggle (mic, notMain);
 
     header ("PHASE", notMain);
@@ -152,7 +162,7 @@ Inspector::Inspector (Hub& h) : hub (h)
         m.phasePivotHz = suggestedPivot;
         m.rotationOn = true;
         // The touch of delay it was found with: part of the turn, or folded into a delay set by hand.
-        if (m.manualDelay) { m.manualDelayMs += suggestedTrim - m.phaseTrimMs; m.phaseTrimMs = 0.0; }
+        if (m.manualDelay) { m.manualDelayMs += suggestedTrim - m.phaseTrimMs; m.manualDelayRMs += suggestedTrim - m.phaseTrimMs; m.phaseTrimMs = 0.0; }
         else               m.phaseTrimMs = suggestedTrim;
         hub.setMic (slot, m);
     };
@@ -166,10 +176,6 @@ Inspector::Inspector (Hub& h) : hub (h)
     phaseLow->setSkewFactorFromMidPoint (200.0);
     phaseHigh->setSkewFactorFromMidPoint (2000.0);
     help ("Phase by frequency turns the microphone towards everything else in the mix, a third of an octave at a time and only where it is like something else there: a click through it stays a click. Its filter needs a little of the delay to work in.", notMain, 58);
-
-    header ("IN THE MIX", notMain);
-    mixLevel = &slider ("Level against main", -30.0, 12.0, 0.5, " dB", mic, notMain);
-    help ("How loud this microphone will be against the main array. The analysis weighs what there is to gain by it; nothing is done to the audio.", notMain, 44);
 
     header ("SESSION");
     allowAdvance = &toggle (sc);
@@ -195,7 +201,7 @@ juce::Label& Inspector::header (const juce::String& text, int need)
 {
     auto* l = new juce::Label ({}, text);
     l->setColour (juce::Label::textColourId, ui::accent);
-    l->setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    l->setFont (juce::FontOptions (11.5f, juce::Font::bold));
     l->setJustificationType (juce::Justification::bottomLeft);
     owned.add (l);
     content.addChildComponent (l);
@@ -223,6 +229,7 @@ juce::Slider& Inspector::slider (const juce::String& labelText, double lo, doubl
     s->setTextValueSuffix (suffix);
     s->setColour (juce::Slider::trackColourId, ui::accent.withAlpha (0.35f));
     s->setColour (juce::Slider::backgroundColourId, ui::panel2);
+    s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     s->onValueChange = std::move (onChange);
     owned.add (s);
     add (labelText, *s, 24, need);
@@ -259,17 +266,21 @@ bool Inspector::busy (juce::Component& c)
     return c.isMouseButtonDown (true) || c.hasKeyboardFocus (true);
 }
 
-void Inspector::paint (juce::Graphics& g) { g.fillAll (ui::panel); }
+void Inspector::paint (juce::Graphics& g)
+{
+    g.setColour (ui::panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 7.0f);
+}
 
 void Inspector::resized()
 {
-    viewport.setBounds (getLocalBounds());
+    viewport.setBounds (getLocalBounds().reduced (4, 6));
     layout();
 }
 
 void Inspector::layout()
 {
-    const int w = getWidth() - viewport.getScrollBarThickness() - 4;
+    const int w = viewport.getWidth() - viewport.getScrollBarThickness() - 2;
     int top = 0;
     for (auto& r : rows)
     {
@@ -320,8 +331,9 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
     group = m.group;
     lastRole = m.role;
 
-    const int now = (main ? mainOnly : notMain) | (info->isStereoPair() ? pairOnly : 0) | (info->canPan() ? canPan : 0)
-                  | (! main && info->numIn == 2 ? stereoTrack : 0) | (! main && ! info->canPan() ? cannotPan : 0)
+    const bool bus = m.role == Role::mixBus;
+    const int now = (bus ? 0 : main ? mainOnly : notMain) | (info->canSplit() ? canSplit : 0) | (info->isStereoPair() ? pairOnly : 0) | (info->canPan() ? canPan : 0)
+                  | (! main && ! bus && info->numIn == 2 ? stereoTrack : 0) | (! main && ! bus && ! info->canPan() ? cannotPan : 0)
                   | (info->canPan() && ! info->isStereoPair() ? monoPan : 0);
     if (now != context) { context = now; layout(); }
 
@@ -346,7 +358,7 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
         int chosen = 0;
         for (auto& o : mics)
         {
-            if (o.index == info->index || isMain (o.state.role)) continue;
+            if (o.index == info->index || ! isMic (o.state.role)) continue;
             partnerSlots.add (o.index);
             partnerBox->addItem (o.state.name, partnerSlots.size() + 1);
             if (o.index == info->partnerIndex) chosen = partnerSlots.size();
@@ -357,7 +369,8 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
         "A close microphone. It is delayed so its sound lines up with the main array.",
         "Left microphone of the main array: a reference.", "Right microphone of the main array: a reference.",
         "Centre microphone of the main array: a reference.", "Both microphones of the main pair, on one stereo track: the reference.",
-        "Measured, but left free unless you tick Delay below.", "Measured, but left free to keep the room natural, unless you tick Delay below." };
+        "Measured, but left free unless you tick Delay below.", "Measured, but left free to keep the room natural, unless you tick Delay below.",
+        "Listens to the mix, on the mix bus. It hears how loud each track really is and changes nothing. One is enough." };
     roleHelp->setText (roleText[(int) m.role], juce::dontSendNotification);
 
     // 2
@@ -440,7 +453,7 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
             {
                 const double clapMs = -1000.0 * claps->lag / info->sampleRate;
                 text << "Claps:  " << juce::String (clapMs, 3) << " ms  (" << metres (clapMs) << "),  " << claps->count << (claps->count == 1 ? " clap" : " claps")
-                     << juce::String::fromUTF8 (" within Â± ") << juce::String (1000.0 * claps->spread / info->sampleRate, 3) << " ms"
+                     << " within " + ui::plusMinus() + " " << juce::String (1000.0 * claps->spread / info->sampleRate, 3) << " ms"
                      << (claps->polarity < 0 ? ",  upside down" : "");
                 if (best.valid && best.measured)
                 {
@@ -481,6 +494,16 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                                   : "Use the measured " + degrees (a.suggestedRotationDeg) + " at " + juce::String (juce::roundToInt (a.suggestedPivotHz)) + " Hz");
     for (auto* sl : { phaseAmount, phaseLow, phaseHigh }) sl->setEnabled (m.phaseOn);
     set (mixLevel, m.mixLevelDb);
+    set (balanceShare, m.balanceShare * 100.0);
+    set (clarityShare, m.clarityShare * 100.0);
+    followBus->setToggleState (m.mixFollowsBus, juce::dontSendNotification);
+    mixLevel->setEnabled (! info->levelFromBus);
+    levelText->setText (info->levelFromBus ? "Reckoned with at " + ui::signedDb (info->levelDb) + " against the main array."
+                                                 + (info->levelHeardNow && std::abs (info->levelNowDb - info->levelDb) >= 0.5 ? "  Now heard at " + ui::signedDb (info->levelNowDb) + "." : juce::String())
+                                                 + (std::abs (info->panInMix) > 0.04 ? "  Placed " + panText (info->panInMix) + "." : juce::String())
+                        : m.mixFollowsBus && info->levelHeardNow ? "Heard at " + ui::signedDb (info->levelNowDb) + " on the mix bus. Reckoned with from the next Stop, or with Use the levels now."
+                        : m.mixFollowsBus ? juce::String ("Not heard on a mix bus yet: the level by hand is reckoned with. Nothing is done to the audio.")
+                                          : juce::String ("The level by hand is reckoned with. Nothing is done to the audio."), juce::dontSendNotification);
     if (const bool had = note->getText().isNotEmpty(); had != a.note.isNotEmpty())
     {
         note->setText (a.note, juce::dontSendNotification);
@@ -508,7 +531,7 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
     set (pairWidth, m.pairWidth * 100.0);
     followPlan->setToggleState (m.panFollowsPlan, juce::dontSendNotification);
     timeDifference->setToggleState (m.timeDifference, juce::dontSendNotification);
-    for (juce::Component* c : { (juce::Component*) pan, (juce::Component*) pairWidth, (juce::Component*) followPlan, (juce::Component*) timeDifference })
+    for (juce::Component* c : { (juce::Component*) pan, (juce::Component*) pairWidth, (juce::Component*) followPlan })
         c->setEnabled (panning);
 
     // Main array of this microphone's group, and session.
@@ -529,7 +552,7 @@ void Inspector::commitMic()
     if (name.getText().trim().isNotEmpty() && name.getText() != m.name) { m.name = name.getText(); m.hostNamed = false; }
     m.role = (Role) juce::jmax (0, role->getSelectedItemIndex());
     m.group = juce::jmax (0, groupBox->getSelectedItemIndex());
-    if (! isMain (lastRole))
+    if (isMic (lastRole))
     {
         m.pattern = (Pattern) juce::jmax (0, pattern->getSelectedItemIndex());
         if (! juce::approximatelyEqual (m.x, x->getValue()) || ! juce::approximatelyEqual (m.y, y->getValue()))
@@ -543,6 +566,9 @@ void Inspector::commitMic()
         m.polarityOn = polarityOn->getToggleState();
         m.phaseOn = phaseOn->getToggleState();
         m.mixLevelDb = mixLevel->getValue();
+        m.mixFollowsBus = followBus->getToggleState();
+        m.balanceShare = balanceShare->getValue() * 0.01;
+        m.clarityShare = clarityShare->getValue() * 0.01;
         m.alignTo = alignTo->getSelectedItemIndex() <= 0 ? AlignTo::best : alignTo->getSelectedItemIndex() == 1 ? AlignTo::first : (AlignTo) (alignTo->getSelectedItemIndex() - 2);
         m.phaseAmount = phaseAmount->getValue() * 0.01;
         m.phaseLowHz = phaseLow->getValue();
@@ -558,7 +584,11 @@ void Inspector::commitMic()
         m.pairWidth = pairWidth->getValue() * 0.01;
         m.panFollowsPlan = followPlan->getToggleState();
         if (! m.panFollowsPlan) m.pan = pan->getValue() * 0.01;
-        m.timeDifference = timeDifference->getToggleState();
+        if (m.timeDifference != timeDifference->getToggleState())
+        {
+            m.timeDifference = ! m.timeDifference;
+            if (m.manualDelay && m.timeDifference) m.manualDelayRMs = m.manualDelayMs;
+        }
         m.monoSource = monoSource->getToggleState();
     }
 

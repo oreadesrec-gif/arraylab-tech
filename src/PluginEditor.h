@@ -5,9 +5,9 @@
 #include "CheckView.h"
 #include "DetailView.h"
 #include "StripView.h"
+#include "ListenView.h"
 
 class ArrayLabEditor : public juce::AudioProcessorEditor,
-                       private juce::TableListBoxModel,
                        private juce::Timer
 {
 public:
@@ -18,41 +18,39 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
-private:
-    int getNumRows() override { return rows.size(); }
-    void paintRowBackground (juce::Graphics&, int row, int w, int h, bool selected) override;
-    void paintCell (juce::Graphics&, int row, int column, int w, int h, bool selected) override;
-    void cellClicked (int row, int column, const juce::MouseEvent&) override;
-    void timerCallback() override;
-
-    void select (int slot);
+    enum View { viewStage = 0, viewMix, viewCheck, viewDetail, viewListen };
     void showView (int);
+    void select (int slot);
+
+private:
+    void timerCallback() override;
+    void moreMenu();
     juce::String cellText (const arraylab::MicInfo&, int column) const;
     juce::String buildReport() const;
 
     ArrayLabProcessor& proc;
     arraylab::Hub& hub;
-    juce::LookAndFeel_V4 look { juce::LookAndFeel_V4::getMidnightColourScheme() };
-    juce::Array<arraylab::MicInfo> mics, rows;
+    ui::Look look;
+    juce::Array<arraylab::MicInfo> mics;
     arraylab::Scene scene;
     int selected = -1, groupFilter = -1;
 
     juce::Label title { {}, "ArrayLab" }, status, hint;
-    juce::TextButton clapButton { "Claps" };
-    juce::TextButton analyseButton { "Analyze" }, resetButton { "Reset analysis" }, stageTab { "Stage" }, alignTab { "Mix" }, detailTab { "Detail" }, checkTab { "Check" },
-                     addGroupButton { "+ Group" }, copyButton { "Copy report" }, lockButton { "Lock all" }, exportButton { "Export" },
+    juce::TextButton analyseButton { "Analyze" }, clapButton { "Claps" }, resetButton { "Reset analysis" }, moreButton { "More" },
+                     mixTab { "Mix" }, stageTab { "Stage" }, detailTab { "Detail" }, checkTab { "Check" }, listenTab { "Listen" },
+                     bypassButton { "Bypass all" },
                      shotButtons[3] { juce::TextButton ("A"), juce::TextButton ("B"), juce::TextButton ("C") };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::ToggleButton bypassButton { "Bypass all" };
     juce::ComboBox groupBox;
     StageView stage;
     Inspector inspector;
     CheckView checkView;
     DetailView detailView;
     StripView stripView;
+    ListenView listenView;
     juce::TooltipWindow tooltips { this, 500 };
-    int view = 0;
-    juce::TableListBox table { "mics", this };
+    int view = viewMix;
+    bool anyOther = false, allLocked = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ArrayLabEditor)
 };

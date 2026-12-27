@@ -19,7 +19,8 @@ ArrayLabProcessor::ArrayLabProcessor()
 
 void ArrayLabProcessor::updateLatency()
 {
-    const int wanted = arraylab::Hub::latencyFor (sharedHub->precision(), getSampleRate());
+    // The instance on the mix bus only listens: it delays nothing, whatever the others do.
+    const int wanted = sharedHub->live (slotIndex).isBus.load() ? 0 : arraylab::Hub::latencyFor (sharedHub->precision(), getSampleRate());
     if (wanted != getLatencySamples())
         setLatencySamples (wanted);
 }
@@ -57,7 +58,7 @@ void ArrayLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         cross[ch].setCurrentAndTargetValue (0.0f);
     }
     phaseFilter.prepare ({ sampleRate, (juce::uint32) samplesPerBlock, 2 });
-    setLatencySamples (arraylab::Hub::latencyFor (sharedHub->precision(), sampleRate));
+    setLatencySamples (sharedHub->live (slotIndex).isBus.load() ? 0 : arraylab::Hub::latencyFor (sharedHub->precision(), sampleRate));
     sharedHub->prepare (slotIndex, sampleRate, samplesPerBlock,
                         getTotalNumInputChannels(), getTotalNumOutputChannels());
 }
@@ -87,6 +88,8 @@ void ArrayLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         return; // surround tracks are measured but passed through untouched
 
     const auto& live = sharedHub->live (slotIndex);
+    if (live.isBus.load())
+        return; // heard, and passed on untouched
     const bool bypass = sharedHub->bypassed();
     const bool fromMono = live.fromMono.load();
     // Bypassed, only the session latency remains, so the host's compensation stays valid.
@@ -97,7 +100,7 @@ void ArrayLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const float trim = sharedHub->outputTrim();
     // Solo in context: while one microphone is soloed, only it and the main arrays are heard.
     const int solo = sharedHub->solo();
-    const float heard = solo >= 0 && solo != slotIndex && ! live.isMain.load() ? 0.0f : 1.0f;
+    const float heard = (solo >= 0 && solo != slotIndex && ! live.isMain.load() ? 0.0f : 1.0f) * sharedHub->blindGain();
     gain[0].setTargetValue (heard * (bypass ? live.bypassGainL.load() : live.gainL.load() * trim));
     gain[1].setTargetValue (heard * (bypass ? live.bypassGainR.load() : live.gainR.load() * trim));
     cross[0].setTargetValue (heard * (bypass ? 0.0f : live.crossLR.load() * trim)); // left capsule into the right bus
@@ -173,6 +176,9 @@ void ArrayLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
         writePos = (writePos + 1) & ringMask;
     }
+
+    if (hasPlayhead && playing)
+        sharedHub->pushOutput (slotIndex, c0, c1, n, pos);
 }
 
 void ArrayLabProcessor::updateTrackProperties (const TrackProperties& props)

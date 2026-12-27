@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArrayLab VERSION 1.6.0 LANGUAGES C CXX)
+project(ArrayLab VERSION 1.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,7 +41,8 @@ target_sources(ArrayLab PRIVATE
     src/Inspector.cpp
     src/CheckView.cpp
     src/DetailView.cpp
-    src/StripView.cpp)
+    src/StripView.cpp
+    src/ListenView.cpp)
 
 target_compile_definitions(ArrayLab PUBLIC
     JUCE_WEB_BROWSER=0
@@ -79,7 +80,21 @@ target_sources(piano_test PRIVATE tests/piano_test.cpp)
 target_link_libraries(piano_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME piano_test COMMAND piano_test)
 
+juce_add_console_app(mix_test PRODUCT_NAME "mix_test")
+target_sources(mix_test PRIVATE tests/mix_test.cpp)
+target_link_libraries(mix_test PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME mix_test COMMAND mix_test)
+
 # Not a test: runs a real multitrack recording through the plugins and says what the engine does with it.
 juce_add_console_app(take_tool PRODUCT_NAME "take_tool")
 target_sources(take_tool PRIVATE tests/take_tool.cpp)
 target_link_libraries(take_tool PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
+
+# Not a test: draws every view of the window on a made-up session, to look at the interface without a host.
+juce_add_gui_app(ui_shots PRODUCT_NAME "ui_shots")
+target_sources(ui_shots PRIVATE tests/ui_shots.cpp)
+target_compile_definitions(ui_shots PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+target_link_libraries(ui_shots PRIVATE ArrayLab juce::juce_audio_utils juce::juce_dsp)
+
+# The two tools are built when asked for by name, not with everything else.
+set_target_properties(take_tool ui_shots PROPERTIES EXCLUDE_FROM_ALL TRUE)

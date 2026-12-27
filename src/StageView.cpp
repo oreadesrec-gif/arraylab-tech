@@ -124,13 +124,13 @@ void StageView::paint (juce::Graphics& g)
             case Role::mainL:    mark (0); break;
             case Role::mainC:    mark (1); break;
             case Role::mainR:    mark (2); break;
-            case Role::spot: case Role::outrigger: case Role::ambience: break;
+            case Role::spot: case Role::outrigger: case Role::ambience: case Role::mixBus: break;
         }
     }
 
     // Lines from the selected microphone to its main pair, with distances.
     for (auto& m : mics)
-        if (m.index == selected && ! isMain (m.state.role))
+        if (m.index == selected && isMic (m.state.role))
         {
             const int ag = arrayGroupOf (m.state.group);
             const auto geo = arrayGeometry (scene.arrays[ag]);
@@ -202,7 +202,7 @@ void StageView::paint (juce::Graphics& g)
     // Spots, outriggers and ambience microphones.
     for (auto& m : mics)
     {
-        if (isMain (m.state.role) || (filter >= 0 && filter != m.state.group))
+        if (! isMic (m.state.role) || (filter >= 0 && filter != m.state.group))
             continue;
         const auto p = toScreen ({ m.state.x, m.state.y });
         juce::String sub;

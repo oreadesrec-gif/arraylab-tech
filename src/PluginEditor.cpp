@@ -16,114 +16,81 @@ juce::String timeText (double seconds)
 }
 
 ArrayLabEditor::ArrayLabEditor (ArrayLabProcessor& p)
-    : AudioProcessorEditor (p), proc (p), hub (p.hub()), stage (p.hub()), inspector (p.hub()), detailView (p.hub()), stripView (p.hub())
+    : AudioProcessorEditor (p), proc (p), hub (p.hub()), stage (p.hub()), inspector (p.hub()), detailView (p.hub()), stripView (p.hub()), listenView (p.hub())
 {
     setLookAndFeel (&look);
     selected = proc.slot();
 
-    title.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    title.setFont (juce::FontOptions (21.0f, juce::Font::bold));
     title.setColour (juce::Label::textColourId, ui::text);
+    title.setBorderSize ({});
     status.setColour (juce::Label::textColourId, ui::dim);
-    status.setFont (juce::FontOptions (13.0f));
+    status.setFont (juce::FontOptions (12.5f));
     status.setJustificationType (juce::Justification::centredRight);
     hint.setColour (juce::Label::textColourId, ui::warn);
     hint.setFont (juce::FontOptions (13.5f));
-    for (auto* c : { (juce::Component*) &title, (juce::Component*) &status, (juce::Component*) &hint, (juce::Component*) &analyseButton,
-                     (juce::Component*) &resetButton, (juce::Component*) &stageTab, (juce::Component*) &alignTab, (juce::Component*) &checkTab, (juce::Component*) &checkView, (juce::Component*) &detailTab, (juce::Component*) &detailView, (juce::Component*) &stripView, (juce::Component*) &exportButton, (juce::Component*) &addGroupButton,
-                     (juce::Component*) &copyButton, (juce::Component*) &lockButton, (juce::Component*) &bypassButton, (juce::Component*) &groupBox,
-                     (juce::Component*) &stage, (juce::Component*) &inspector, (juce::Component*) &table })
+    hint.setMinimumHorizontalScale (0.85f);
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &hint, &analyseButton, &clapButton, &resetButton, &moreButton, &bypassButton,
+                                                             &mixTab, &stageTab, &detailTab, &checkTab, &listenTab, &groupBox, &stripView, &inspector })
         addAndMakeVisible (c);
+    for (auto* c : std::initializer_list<juce::Component*> { &stage, &checkView, &detailView, &listenView })
+        addChildComponent (c);
 
+    analyseButton.setTooltip ("Measure on the music itself: press, play a representative passage (a minute is good), press Stop. The result is kept.");
     analyseButton.onClick = [this] { if (hub.isAnalysing()) hub.stopAnalysis(); else hub.startAnalysis(); timerCallback(); };
     // Claps: an analysis of its own, kept beside the music's and applied to nothing by itself.
-    addAndMakeVisible (clapButton);
     clapButton.setTooltip ("Analyse claps, apart from the music: press, then play the part of the take where someone clapped at each instrument's place. "
-                           "What the claps say of each microphone is shown beside what the music gave (Measure column, and the panel on the right). "
+                           "What the claps say of each microphone is shown beside what the music gave (on its strip, and in the panel on the right). "
                            "Nothing is changed: to use a clap's delay, choose Claps in the Treat menu of the strip.");
     clapButton.onClick = [this] { if (hub.isClapping()) hub.stopClaps(); else hub.startClaps(); timerCallback(); };
+    resetButton.setTooltip ("Forget what the music gave. The claps, the levels of the mix and every setting made by hand stay.");
     resetButton.onClick = [this] { hub.resetAnalysis(); timerCallback(); };
-    lockButton.onClick = [this] { hub.setAllLocked (lockButton.getButtonText() == "Lock all"); timerCallback(); };
+    moreButton.onClick = [this] { moreMenu(); };
+    bypassButton.setClickingTogglesState (true);
+    bypassButton.setColour (juce::TextButton::buttonOnColourId, ui::bad.darker (0.3f));
+    bypassButton.setTooltip ("Hear every track as recorded. The common delay stays, so nothing jumps.");
     bypassButton.onClick = [this] { hub.setBypassed (bypassButton.getToggleState()); };
-    copyButton.onClick = [this] { juce::SystemClipboard::copyTextToClipboard (buildReport()); };
-    addGroupButton.onClick = [this]
-    {
-        auto sc = hub.getScene();
-        if (sc.numGroups < kMaxGroups) { ++sc.numGroups; hub.setScene (sc); }
-    };
     groupBox.onChange = [this] { groupFilter = groupBox.getSelectedId() - 2; timerCallback(); };
 
-    for (auto* t : { &stageTab, &alignTab, &detailTab, &checkTab })
+    juce::TextButton* tabs[] = { &mixTab, &stageTab, &detailTab, &checkTab, &listenTab };
+    const int views[] = { viewMix, viewStage, viewDetail, viewCheck, viewListen };
+    static const char* const tips[] = { "One strip per microphone", "The plan: where everything is, and the pan", "What was measured, and the finer settings", "How the microphones add up, and the stereo image, while the music plays",
+                                        "A blind test, at equal loudness" };
+    for (int i = 0; i < 5; ++i)
     {
-        t->setClickingTogglesState (true);
-        t->setRadioGroupId (1);
-        t->setColour (juce::TextButton::buttonOnColourId, ui::accent.withAlpha (0.55f));
+        auto& t = *tabs[i];
+        t.setClickingTogglesState (true);
+        t.setRadioGroupId (1);
+        t.setColour (juce::TextButton::buttonOnColourId, ui::accent.darker (0.45f));
+        t.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 4 ? juce::Button::ConnectedOnRight : 0));
+        t.setTooltip (tips[i]);
+        t.onClick = [this, which = views[i]] { showView (which); };
     }
-    stageTab.setConnectedEdges (juce::Button::ConnectedOnRight);
-    alignTab.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-    detailTab.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-    checkTab.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    stageTab.onClick = [this] { showView (0); };
-    alignTab.onClick = [this] { showView (1); };
-    checkTab.onClick = [this] { showView (2); };
-    detailTab.onClick = [this] { showView (3); };
+    mixTab.setToggleState (true, juce::dontSendNotification);
+
     checkView.onRefine = [this] { hub.startRefine(); };
     checkView.onClearRefine = [this] { hub.clearRefine(); };
     checkView.onMatch = [this] (bool on) { hub.setMatchLevel (on); };
-    alignTab.setToggleState (true, juce::dontSendNotification);
-
     stage.onSelect = [this] (int slot) { select (slot); };
     stripView.onSelect = [this] (int slot) { if (slot != selected) select (slot); };
 
-    // A, B, C: three complete sets of settings to compare by ear.
+    // A, B, C: three complete sets of settings to compare by ear, the session's doses included.
     for (int i = 0; i < 3; ++i)
     {
         auto& b = shotButtons[i];
         b.setClickingTogglesState (true);
         b.setRadioGroupId (21);
-        b.setColour (juce::TextButton::buttonOnColourId, ui::warn.darker (0.3f));
+        b.setColour (juce::TextButton::buttonOnColourId, ui::warn.darker (0.35f));
         b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 2 ? juce::Button::ConnectedOnRight : 0));
+        b.setTooltip ("Three complete sets of settings (strips, Balance, Clarity, lead). A new one starts as a copy of the one in use.");
         b.onClick = [this, i] { hub.recallSnapshot (i); timerCallback(); };
         addAndMakeVisible (b);
     }
 
-    exportButton.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Save the session sheet", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("ArrayLab session.txt"), "*.txt");
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                              [this] (const juce::FileChooser& fc)
-                              {
-                                  if (const auto file = fc.getResult(); file != juce::File())
-                                      file.replaceWithText (buildReport());
-                              });
-    };
     setWantsKeyboardFocus (true);
-
-    auto& h = table.getHeader();
-    h.addColumn ("Mic", colName, 120);
-    h.addColumn ("Group", colGroup, 60);
-    h.addColumn ("Role", colRole, 66);
-    h.addColumn ("vs L (ms)", colL, 66);
-    h.addColumn ("vs C (ms)", colC, 66);
-    h.addColumn ("vs R (ms)", colR, 66);
-    h.addColumn ("Sure", colConf, 40);
-    h.addColumn ("To gain", colGain, 62);
-    h.addColumn ("Applied (ms)", colApplied, 110);
-    h.addColumn ("Delay", colDelay, 46);
-    h.addColumn ("Polarity", colPolarity, 58);
-    h.addColumn ("Phase", colPhase, 48);
-    h.addColumn ("Pan", colPan, 44);
-    h.addColumn ("Lock", colLock, 50);
-    table.setColour (juce::ListBox::backgroundColourId, ui::panel);
-    table.setRowHeight (24);
-    table.setVisible (false);
-    checkView.setVisible (false);
-    detailView.setVisible (false);
-    stage.setVisible (false);
-    view = 1; // the strips are the working view
-
     setResizable (true, true);
-    setResizeLimits (1280, 560, 2600, 1800);
-    setSize (1400, 800);
+    setResizeLimits (1380, 600, 2800, 1900);
+    setSize (1440, 860);
     startTimerHz (10);
     timerCallback();
 }
@@ -131,9 +98,39 @@ ArrayLabEditor::ArrayLabEditor (ArrayLabProcessor& p)
 ArrayLabEditor::~ArrayLabEditor()
 {
     stopTimer();
+    hub.endBlind(); // nobody left to carry it on
     hub.setCheck (false, -1);
     hub.setDetailFocus (-1, 0);
     setLookAndFeel (nullptr);
+}
+
+void ArrayLabEditor::moreMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem (1, anyOther && allLocked ? "Unlock all measurements" : "Lock all measurements", anyOther);
+    menu.addItem (2, "Add a group (another ensemble with its own main array)", scene.numGroups < kMaxGroups);
+    menu.addSeparator();
+    menu.addItem (3, "Copy report");
+    menu.addItem (4, "Save the session sheet...");
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moreButton), [safe = juce::Component::SafePointer<ArrayLabEditor> (this)] (int choice)
+    {
+        if (safe == nullptr) return;
+        auto& self = *safe;
+        if (choice == 1) self.hub.setAllLocked (! self.allLocked);
+        if (choice == 2) { auto sc = self.hub.getScene(); if (sc.numGroups < kMaxGroups) { ++sc.numGroups; self.hub.setScene (sc); } }
+        if (choice == 3) juce::SystemClipboard::copyTextToClipboard (self.buildReport());
+        if (choice == 4)
+        {
+            self.chooser = std::make_unique<juce::FileChooser> ("Save the session sheet", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("ArrayLab session.txt"), "*.txt");
+            self.chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                       [safe] (const juce::FileChooser& fc)
+                                       {
+                                           if (const auto file = fc.getResult(); safe != nullptr && file != juce::File())
+                                               file.replaceWithText (safe->buildReport());
+                                       });
+        }
+        self.timerCallback();
+    });
 }
 
 void ArrayLabEditor::select (int slot)
@@ -145,20 +142,34 @@ void ArrayLabEditor::select (int slot)
 void ArrayLabEditor::showView (int which)
 {
     view = which;
-    stage.setVisible (which == 0);
-    stripView.setVisible (which == 1);
-    checkView.setVisible (which == 2);
-    detailView.setVisible (which == 3);
-    inspector.setView (which);
+    stage.setVisible (which == viewStage);
+    stripView.setVisible (which == viewMix);
+    checkView.setVisible (which == viewCheck);
+    detailView.setVisible (which == viewDetail);
+    listenView.setVisible (which == viewListen);
+    juce::TextButton* tab = which == viewStage ? &stageTab : which == viewCheck ? &checkTab : which == viewDetail ? &detailTab : which == viewListen ? &listenTab : &mixTab;
+    tab->setToggleState (true, juce::dontSendNotification);
+    if (which != viewListen) inspector.setView (which);
+    resized();
     timerCallback();
 }
 
 void ArrayLabEditor::timerCallback()
 {
+    hub.blindTick();
     mics = hub.snapshot();
     scene = hub.getScene();
 
-    bool found = false, anyMain = false, anyPlaying = false, anyResult = false, anyTimeline = false, allLocked = true, anyOther = false;
+    // A blind test gives nothing away: no names, no settings, in any window.
+    const bool blind = hub.getBlind().on;
+    if (blind && view != viewListen) { showView (viewListen); return; }
+    for (auto* b : { &mixTab, &stageTab, &detailTab, &checkTab, &analyseButton, &clapButton, &resetButton, &bypassButton, &moreButton, &shotButtons[0], &shotButtons[1], &shotButtons[2] })
+        b->setEnabled (! blind);
+
+    bool found = false, anyMain = false, anyPlaying = false, anyResult = false, anyTimeline = false;
+    int numMics = 0;
+    allLocked = true;
+    anyOther = false;
     for (auto& m : mics)
     {
         found |= m.index == selected;
@@ -166,65 +177,65 @@ void ArrayLabEditor::timerCallback()
         anyPlaying |= m.playing;
         anyTimeline |= m.hasPlayhead;
         anyResult |= m.results.any();
-        if (! isMain (m.state.role)) { anyOther = true; allLocked &= m.state.measureLocked; }
+        numMics += m.state.role != Role::mixBus ? 1 : 0;
+        if (isMic (m.state.role)) { anyOther = true; allLocked &= m.state.measureLocked; }
     }
     if (! found) selected = proc.slot();
 
-    rows.clearQuick();
-    for (auto& m : mics)
-        if (groupFilter < 0 || m.state.group == groupFilter)
-            rows.add (m);
-
-    if (groupBox.getNumItems() != scene.numGroups + 1 || ! groupBox.isPopupActive())
+    groupBox.setVisible (scene.numGroups > 1);
+    if (scene.numGroups < 2) groupFilter = -1;
+    if (! groupBox.isPopupActive())
     {
         groupBox.clear (juce::dontSendNotification);
         groupBox.addItem ("All groups", 1);
         for (int g = 0; g < scene.numGroups; ++g) groupBox.addItem (scene.groupNames[g], g + 2);
         groupBox.setSelectedId (groupFilter + 2, juce::dontSendNotification);
     }
-    addGroupButton.setEnabled (scene.numGroups < kMaxGroups);
 
-    const bool analysing = hub.isAnalysing();
+    const bool analysing = hub.isAnalysing(), clapping = hub.isClapping();
     analyseButton.setButtonText (analysing ? "Stop   " + timeText (hub.analysedSeconds()) : "Analyze");
-    analyseButton.setColour (juce::TextButton::buttonColourId, analysing ? ui::bad.darker (0.3f) : ui::accent.darker (0.5f));
-    const bool clapping = hub.isClapping();
+    analyseButton.setColour (juce::TextButton::buttonColourId, analysing ? ui::bad.darker (0.3f) : ui::accent.darker (0.45f));
     clapButton.setButtonText (clapping ? "Stop  " + juce::String (hub.clapsHeard()) : "Claps");
     clapButton.setColour (juce::TextButton::buttonColourId, clapping ? ui::bad.darker (0.3f) : ui::panel2);
-    bypassButton.setToggleState (hub.bypassed(), juce::dontSendNotification);
-    lockButton.setButtonText (anyOther && allLocked ? "Unlock all" : "Lock all");
-    lockButton.setEnabled (anyOther);
+    bypassButton.setToggleState (! blind && hub.bypassed(), juce::dontSendNotification);
 
-    status.setText (juce::String (mics.size()) + (mics.size() == 1 ? " mic linked" : " mics linked")
-                        + "   |   " + (anyPlaying ? "playing" : "stopped")
-                        + (anyResult && ! analysing ? "   |   analysis kept" : ""),
+    const double shiftMs = hub.sessionShiftMs();
+    status.setText (juce::String (numMics) + (numMics == 1 ? " track" : " tracks") + ui::dot() + (anyPlaying ? "playing" : "stopped")
+                        + (shiftMs > 0.0 && ! blind ? ui::dot() + "all delayed by " + juce::String (shiftMs, 1) + " ms" : juce::String()),
                     juce::dontSendNotification);
 
     juce::String h;
-    if (! anyMain)                          h = "Start here: select the track of your main pair and set its Role to Main pair (stereo track), or Main L / Main R / Main C on mono tracks.";
-    else if (clapping)                      h = anyPlaying ? "Listening for claps: " + juce::String (hub.clapsHeard()) + " heard at the main array so far. Play the claps made at each instrument's place, then press Stop. Nothing is applied."
-                                                           : juce::String ("Waiting for playback: play the part of the take where someone clapped at each instrument's place.");
-    else if (analysing && ! anyPlaying)     h = anyTimeline ? "Waiting for playback: press play on a passage where everyone is heard." : "Waiting for playback (the host has not sent a timeline position yet).";
-    else if (analysing)                     h = "Analysing the music... let it run 20 seconds or more, then press Stop. Nothing is applied until you stop.";
-    else if (! anyResult)                   h = "Press Analyze, then play the music. The result stays until you press Reset analysis.";
+    bool calm = false;
+    if (blind)                              { h = "Blind test: the settings are out of sight until it ends."; calm = true; }
+    else if (! anyMain)                       h = "Start here: select the track of your main pair and set its Role to Main pair (stereo track), or Main L / Main R / Main C on mono tracks.";
+    else if (clapping)                        h = anyPlaying ? "Listening for claps: " + juce::String (hub.clapsHeard()) + " heard at the main array so far. Play the claps made at each instrument's place, then press Stop. Nothing is applied."
+                                                             : juce::String ("Waiting for playback: play the part of the take where someone clapped at each instrument's place.");
+    else if (analysing && ! anyPlaying)       h = anyTimeline ? "Waiting for playback: press play on a passage where everyone is heard." : "Waiting for playback (the host has not sent a timeline position yet).";
+    else if (analysing)                       h = "Analysing the music... a minute is good, then press Stop. Nothing is applied until you stop.";
+    else if (! anyResult)                     h = "Press Analyze, then play the music. The result stays until you press Reset analysis.";
     else
     {
         // Point out a microphone the analysis could not place.
         for (auto& m : mics)
-            if (! isMain (m.state.role) && m.state.enabled && m.results.best.valid && ! m.results.best.measured && ! m.state.manualDelay)
+            if (isMic (m.state.role) && m.state.enabled && m.results.best.valid && ! m.results.best.measured && ! m.state.manualDelay)
             {
                 h = m.state.name + ": no clear arrival against the main array. Analyse a longer passage while it plays, or set its delay by hand on its strip.";
                 break;
             }
-        if (h.isEmpty() && hub.sessionShiftMs() > 0.0)
-            h = "Every track is delayed by " + juce::String (hub.sessionShiftMs(), 2) + " ms, so that a mic arriving after the main array can be lined up.";
+        if (h.isEmpty() && shiftMs > 0.0)
+        {
+            h = "Every track is delayed by " + juce::String (shiftMs, 2) + " ms, so that a mic arriving after the main array can be lined up.";
+            calm = true;
+        }
     }
+    hint.setColour (juce::Label::textColourId, calm ? ui::dim : ui::warn);
     hint.setText (h, juce::dontSendNotification);
 
-    juce::String focusName = "the selected microphone";
-    bool focusIsMain = false;
-    for (auto& m : mics) if (m.index == selected) { focusName = m.state.name; focusIsMain = isMain (m.state.role); }
-    hub.setCheck (view == 2, checkView.focusOnSelected() && ! focusIsMain ? selected : -1);
-    if (view == 2)
+    const MicInfo* shown = nullptr;
+    for (auto& m : mics) if (m.index == selected) shown = &m;
+    const bool focusIsMic = shown != nullptr && isMic (shown->state.role);
+    hub.setCheck (view == viewCheck, checkView.focusOnSelected() && focusIsMic ? selected : -1);
+    if (view == viewCheck)
     {
         // The two microphones behind each of the worst bumps and dips, by name.
         const auto check = hub.getCheck();
@@ -232,23 +243,15 @@ void ArrayLabEditor::timerCallback()
         const auto nameOf = [&] (int slot) { for (auto& m : mics) if (m.index == slot) return m.state.name; return juce::String(); };
         for (int i = 0; i < check.numIssues; ++i)
             culprits.add (check.issues[i].slotA >= 0 && check.issues[i].slotB >= 0 ? nameOf (check.issues[i].slotA) + " + " + nameOf (check.issues[i].slotB) : juce::String());
-        checkView.update (check, focusIsMain ? "(select a spot on the Stage or Align view)" : focusName, anyPlaying, hub.bypassed(), hub.matchLevel(), culprits);
+        checkView.update (check, focusIsMic ? shown->state.name : juce::String ("(select a spot on the Mix or Stage view)"), anyPlaying, hub.bypassed(), hub.matchLevel(), culprits);
     }
-
-    const MicInfo* shown = nullptr;
-    for (auto& m : mics) if (m.index == selected) shown = &m;
-    hub.setDetailFocus (view == 3 && shown != nullptr && ! focusIsMain ? selected : -1, detailView.shownRef());
-    if (view == 3)
-        detailView.update (shown, scene, hub.getDetail());
-
-    for (int i = 0; i < 3; ++i) shotButtons[i].setToggleState (hub.activeShot() == i, juce::dontSendNotification);
-    if (view == 1)
-        stripView.update (mics, scene, selected, groupFilter);
-
-    stage.update (mics, scene, selected, groupFilter);
-    inspector.update (mics, scene, selected);
-    table.updateContent();
-    table.repaint();
+    hub.setDetailFocus (view == viewDetail && focusIsMic ? selected : -1, detailView.shownRef());
+    if (view == viewDetail) detailView.update (shown, scene, hub.getDetail());
+    for (int i = 0; i < 3; ++i) shotButtons[i].setToggleState (! blind && hub.activeShot() == i, juce::dontSendNotification);
+    if (view == viewMix) stripView.update (mics, scene, selected, groupFilter);
+    if (view == viewListen) listenView.update();
+    if (view == viewStage) stage.update (mics, scene, selected, groupFilter);
+    if (view != viewListen) inspector.update (mics, scene, selected);
 }
 
 juce::String ArrayLabEditor::cellText (const MicInfo& m, int column) const
@@ -292,7 +295,7 @@ juce::String ArrayLabEditor::buildReport() const
         for (int c = 0; c < Clarity::numBands; ++c) text << (c > 0 ? "/" : "") << juce::String (v[c], decimals);
         return text;
     };
-    s << "ArrayLab 1.6 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.7 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %, balance " << juce::String (scene.balance * 100.0, 0) << " %";
     if (const auto found = hub.getBalance(); found.valid)
     {
@@ -300,8 +303,16 @@ juce::String ArrayLabEditor::buildReport() const
         for (double v : found.before) s << " " << juce::String (v, 1);
         s << " dB, left";
         for (double v : found.after) s << " " << juce::String (v, 1);
+        s << ", give or take";
+        for (double v : found.doubt) s << " " << juce::String (v, 2);
+        s << " over " << found.stretches << " stretches";
     }
     s << "\n";
+    if (const auto mix = hub.getMix(); mix.present || mix.inUse)
+        s << "mix bus: " << (mix.present ? "there" : "gone") << (mix.heard ? ", heard" : ", not heard") << ", accounts for " << juce::String (100.0 * mix.explained, 0) << " %, runs " << juce::String (mix.offsetMs, 2)
+          << " ms late, levels " << (mix.inUse ? "in use" : "not in use") << ", moved by " << juce::String (mix.movedDb, 1) << " dB\n";
+    if (const auto c = hub.getCheck(); c.valid && c.hasImage)
+        s << "image: sides against middle " << juce::String (c.widthBefore, 1) << " > " << juce::String (c.widthAfter, 1) << " dB, right against left " << juce::String (c.sideBefore, 1) << " > " << juce::String (c.sideAfter, 1) << " dB\n";
     s << "Mic\tGroup\tRole\tvs L\tvs C\tvs R\tLined up\tTo gain\tApplied\tDelay\tPolarity\tPhase\tPan\tLock\tIn>Out\tRate\tTimeline\tNote\n";
     for (auto& m : mics)
     {
@@ -319,11 +330,14 @@ juce::String ArrayLabEditor::buildReport() const
         }
         if (const auto& b = m.results.best; ! main (m) && b.valid)
             s << "\tbest " << juce::String (1000.0 * b.lag / m.sampleRate, 3) << "ms pol " << b.polarity << " sum asRecorded " << juce::String (b.asRecordedDb, 2)
-              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.state.mixLevelDb, 1) << "dB turn " << juce::String (b.turnDeg, 0) << "deg@" << juce::String (b.turnPivotHz, 0) << "Hz " << juce::String (b.withTurnDb, 2) << " limit " << juce::String (b.limitDb, 2)
+              << " linedUp " << juce::String (b.gainDb, 2) << " holds " << m.results.stabilityWindows << "x +/-" << juce::String (1000.0 * m.results.stabilitySpread / m.sampleRate, 3) << "ms level " << juce::String (m.levelDb, 1) << (m.levelFromBus ? "dB(bus)" : "dB") << " turn " << juce::String (b.turnDeg, 0) << "deg@" << juce::String (b.turnPivotHz, 0) << "Hz " << juce::String (b.withTurnDb, 2) << " limit " << juce::String (b.limitDb, 2)
               << (b.measured ? (b.coarse ? " ON-ATTACKS-EXACTLY" : b.onAttacks ? " ON-ATTACKS" : " ON-WAVEFORM") : " NO-ARRIVAL") << " flipped " << juce::String (b.flippedDb, 2)
               << " ripple asRecorded " << juce::String (b.asRecordedRippleDb, 2) << " linedUp " << juce::String (b.rippleDb, 2)
               << " stay pol " << b.stay.polarity << " " << juce::String (b.stay.fullDb, 2) << "/" << juce::String (b.stay.rippleDb, 2)
               << " behind " << juce::String (1000.0 * b.behind.lag / m.sampleRate, 2) << "ms pol " << b.behind.polarity << " " << juce::String (b.behind.fullDb, 2) << "/" << juce::String (b.behind.rippleDb, 2)
+              << (m.state.timeDifference ? " SPLIT" : "") << (m.results.sides.valid ? " sides L " + juce::String (1000.0 * m.results.sides.lag[0] / m.sampleRate, 3) + " R " + juce::String (1000.0 * m.results.sides.lag[1] / m.sampleRate, 3)
+                                                                                          + "ms " + juce::String (m.results.sides.gainDb, 2) + "/" + juce::String (m.results.sides.togetherDb, 2) : juce::String())
+              << " share " << juce::String (m.state.balanceShare, 2) << "/" << juce::String (m.state.clarityShare, 2)
               << " cuts " << perBand (m.applied.clarityDb, 1) << " repeats " << perBand (b.repeats, 2)
               << " = " << juce::String (std::abs (1000.0 * b.lag / m.sampleRate) * 0.001 * speedOfSound (scene.tempC), 2) << "m"
               << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())
@@ -373,45 +387,6 @@ juce::String ArrayLabEditor::buildReport() const
     return s;
 }
 
-void ArrayLabEditor::paintRowBackground (juce::Graphics& g, int row, int, int, bool)
-{
-    if (juce::isPositiveAndBelow (row, rows.size()) && rows.getReference (row).index == selected)
-        g.fillAll (ui::accent.withAlpha (0.22f));
-}
-
-void ArrayLabEditor::paintCell (juce::Graphics& g, int row, int column, int w, int h, bool)
-{
-    if (! juce::isPositiveAndBelow (row, rows.size())) return;
-    const auto& m = rows.getReference (row);
-    const auto text = cellText (m, column);
-    auto colour = ui::text;
-    if (column == colName)  colour = ui::micColour (m.state.colour, m.state.group);
-    if (column == colConf) colour = text == "yes" ? ui::good : text == "NO" ? ui::bad : ui::dim;
-    if (column >= colDelay && column <= colPan) colour = text == "ON" ? ui::good : ui::dim;
-    if (column == colLock) colour = text == "LOCK" ? ui::warn : ui::dim;
-    if (column == colGain) colour = m.results.best.worthwhile() ? ui::good : ui::dim;
-    g.setColour (colour);
-    g.setFont (juce::FontOptions (14.0f));
-    g.drawText (text, 6, 0, w - 8, h, juce::Justification::centredLeft, true);
-}
-
-void ArrayLabEditor::cellClicked (int row, int column, const juce::MouseEvent&)
-{
-    if (! juce::isPositiveAndBelow (row, rows.size())) return;
-    const int slot = rows.getReference (row).index;
-    if (column >= colDelay && column <= colLock && ! isMain (rows.getReference (row).state.role))
-    {
-        auto m = hub.getMic (slot);
-        if (column == colDelay)    m.delayOn = ! m.delayOn;
-        if (column == colPolarity) m.polarityOn = ! m.polarityOn;
-        if (column == colPhase)    m.phaseOn = ! m.phaseOn;
-        if (column == colPan)      { if (rows.getReference (row).isStereoPair()) m.pairPanOn = ! m.pairPanOn; else m.panOn = ! m.panOn; }
-        if (column == colLock)     m.measureLocked = ! m.measureLocked;
-        hub.setMic (slot, m);
-    }
-    select (slot);
-}
-
 void ArrayLabEditor::paint (juce::Graphics& g) { g.fillAll (ui::bg); }
 
 /** Left and right arrows nudge the selected microphone's delay by one sample (ten with shift). */
@@ -421,12 +396,14 @@ bool ArrayLabEditor::keyPressed (const juce::KeyPress& key)
     if (direction == 0)
         return false;
     for (auto& m : mics)
-        if (m.index == selected && ! isMain (m.state.role) && m.sampleRate > 0.0)
+        if (m.index == selected && view != viewListen && isMic (m.state.role) && m.sampleRate > 0.0)
         {
             // The delay becomes the user's own, starting from the one in use.
             auto state = hub.getMic (selected);
-            state.manualDelayMs = (std::abs (m.applied.delayLms) >= std::abs (m.applied.delayRms) ? m.applied.delayLms : m.applied.delayRms)
-                                  + direction * (key.getModifiers().isShiftDown() ? 10.0 : 1.0) * 1000.0 / m.sampleRate;
+            const double step = direction * (key.getModifiers().isShiftDown() ? 10.0 : 1.0) * 1000.0 / m.sampleRate;
+            const bool linked = m.numOut != 2 && m.applied.split; // this track carries one side, the settings hold both
+            state.manualDelayMs = (linked ? (state.manualDelay ? state.manualDelayMs : m.applied.autoSideMs[0]) : m.applied.delayLms) + step;
+            state.manualDelayRMs = (linked ? (state.manualDelay ? state.manualDelayRMs : m.applied.autoSideMs[1]) : m.applied.delayRms) + step;
             state.manualDelay = true;
             hub.setMic (selected, state);
             timerCallback();
@@ -437,42 +414,35 @@ bool ArrayLabEditor::keyPressed (const juce::KeyPress& key)
 
 void ArrayLabEditor::resized()
 {
-    auto area = getLocalBounds().reduced (10);
+    auto area = getLocalBounds().reduced (12, 10);
     auto top = area.removeFromTop (32);
-    title.setBounds (top.removeFromLeft (100));
-    analyseButton.setBounds (top.removeFromLeft (116));
-    top.removeFromLeft (6);
-    clapButton.setBounds (top.removeFromLeft (70));
-    top.removeFromLeft (6);
-    resetButton.setBounds (top.removeFromLeft (110));
-    top.removeFromLeft (6);
-    lockButton.setBounds (top.removeFromLeft (80));
-    top.removeFromLeft (10);
-    bypassButton.setBounds (top.removeFromLeft (100));
-    top.removeFromLeft (6);
-    for (auto& b : shotButtons) b.setBounds (top.removeFromLeft (30));
-    exportButton.setBounds (top.removeFromRight (64));
-    top.removeFromRight (6);
-    copyButton.setBounds (top.removeFromRight (100));
-    top.removeFromRight (10);
-    addGroupButton.setBounds (top.removeFromRight (70));
-    top.removeFromRight (6);
-    groupBox.setBounds (top.removeFromRight (130));
+    title.setBounds (top.removeFromLeft (108));
+    for (auto* t : { &mixTab, &stageTab, &detailTab, &checkTab, &listenTab }) t->setBounds (top.removeFromLeft (74));
+    moreButton.setBounds (top.removeFromRight (64));
+    top.removeFromRight (8);
+    bypassButton.setBounds (top.removeFromRight (96));
     top.removeFromRight (12);
-    checkTab.setBounds (top.removeFromRight (60));
-    detailTab.setBounds (top.removeFromRight (60));
-    stageTab.setBounds (top.removeFromRight (56));
-    alignTab.setBounds (top.removeFromRight (56));
+    for (int i = 2; i >= 0; --i) shotButtons[i].setBounds (top.removeFromRight (34));
+    top.removeFromRight (12);
+    status.setBounds (top);
 
-    auto second = area.removeFromTop (26);
-    status.setBounds (second.removeFromRight (300));
+    area.removeFromTop (8);
+    auto second = area.removeFromTop (34);
+    analyseButton.setBounds (second.removeFromLeft (130));
+    second.removeFromLeft (6);
+    clapButton.setBounds (second.removeFromLeft (80));
+    second.removeFromLeft (6);
+    resetButton.setBounds (second.removeFromLeft (112));
+    second.removeFromLeft (10);
+    if (scene.numGroups > 1) { groupBox.setBounds (second.removeFromRight (150).reduced (0, 3)); second.removeFromRight (8); }
     hint.setBounds (second);
-    area.removeFromTop (2);
-    inspector.setBounds (area.removeFromRight (350));
-    area.removeFromRight (8);
-    stage.setBounds (area);
-    table.setBounds (area);
-    stripView.setBounds (area);
-    checkView.setBounds (area);
-    detailView.setBounds (area);
+
+    area.removeFromTop (8);
+    inspector.setVisible (view != viewListen);
+    if (view != viewListen)
+    {
+        inspector.setBounds (area.removeFromRight (336));
+        area.removeFromRight (8);
+    }
+    for (auto* v : std::initializer_list<juce::Component*> { &stage, &stripView, &checkView, &detailView, &listenView }) v->setBounds (area);
 }

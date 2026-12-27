@@ -3,9 +3,34 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.6
+## Status: 1.7
 
-One instance per track, one shared window with four views.
+One instance per track, one shared window with five views.
+
+- **The real levels, from the mix bus**: one more instance on the mix bus, with
+  the role Mix bus, listens to the mix and takes it apart: which gain, given to
+  each track's output on each side, adds up to it best. Every fader and pan is
+  then known against the main array and reckoned with in all that follows. It is
+  read while the music plays, used from the next Stop (or with "Use the levels
+  now"), and a fader that moves is pointed out. Reverberation, equalisers and
+  tracks without the plugin are left over, not mistaken for a fader. That
+  instance changes nothing and has no latency. Without it, a level can be told
+  by hand for each microphone.
+- **Left and right each with its own delay** (L R on the strip): the left side
+  arrives with main L and the right side with main R. A stereo spot sends each
+  capsule to its own side; a mono spot on a stereo track goes to both by two
+  delays; the two tracks of a linked pair take a side each. Measured, or set by
+  hand side by side.
+- **Cuts that hold through the piece**: Balance is judged on up to ten stretches
+  of the music at once. A deep cut has to earn its depth, and less is taken off
+  where what piles up comes and goes; the picture beside the slider shows how
+  much. Each microphone has its own dose of Balance and Clarity: at 0 % it is
+  spared, and the others are not made to pay for it.
+- **Stereo image** (Check): how alike left and right are, and which side is
+  louder, by frequency, as recorded and with the corrections.
+- **Listen**: a blind test at equal loudness between the recording and settings
+  A, B, C, dealt again after each vote, with what chance alone would have done.
+  A, B and C now hold the session's doses too.
 
 - **Claps, analysed apart**: press Claps and play the part of the take where
   someone clapped at each instrument's place. Every clap the main array hears
@@ -159,11 +184,12 @@ timeline reporting, latency changes) still needs confirming there.
 
 ## Checked on a real take
 
-`take_tool` (built with the tests, not run by them) plays a multitrack recording through the
+`take_tool` (`cmake --build build --target take_tool`) plays a multitrack recording through the
 plugins as a session would: an analysis, then each treatment rendered so that the sum can be
 judged outside the plugin.
 
     take_tool take.wav outdir mssasa
+    take_tool take.wav outdir mssasa 0 60 16 10 none 0,-8,-10,-12,-6,-14   (with an imaginary mixer and its bus)
 
 One letter per stereo pair of the file: `m` main pair, `s` spot, `a` ambience, `o` outrigger.
 1.5 was shaped on the first such take (piano in a hall, six pairs, 96 kHz), and 1.4.1 before it
@@ -205,5 +231,6 @@ JUCE 8 is fetched automatically.
 - `src/Scene.h`, `src/PhaseFir.*`, `src/Fractional.h` - plan geometry, panning, the phase filter and sub-sample delay, also plain C++
 - `src/Hub.*` - the link between instances, the analysis thread and what gets applied
 - `src/PluginProcessor.*` - capture, phase filter, delays and gains
-- `src/PluginEditor.*`, `src/StageView.*`, `src/Inspector.*`, `src/DetailView.*`, `src/CheckView.*` - the window
+- `src/SumModel.h`, `src/MixLearner.h`, `src/Clap.h` - the sum foretold, the levels read from the mix, the claps; plain C++
+- `src/PluginEditor.*`, `src/StripView.*`, `src/StageView.*`, `src/DetailView.*`, `src/CheckView.*`, `src/ListenView.*`, `src/Inspector.*` - the window (`src/Theme.h`: how it looks; `ui_shots` draws every view without a host)
 - `tests/` - engine test on synthetic signals, a headless multi-instance test, and a test of the group decision

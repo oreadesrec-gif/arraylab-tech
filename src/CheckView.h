@@ -22,4 +22,6 @@ private:
     bool playing = false, bypassed = false;
     juce::TextButton allButton { "All microphones" }, focusButton { "Main array + selected microphone" }, refineButton { "Refine phase on the sum" }, clearButton { "Undo refine" };
     juce::ToggleButton matchButton { "Match level for A/B" };
+    juce::TextButton toneButton { "Tone" }, imageButton { "Stereo image" };
+    void paintImage (juce::Graphics&, juce::Rectangle<int>);
 };

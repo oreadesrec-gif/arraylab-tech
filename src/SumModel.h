@@ -75,6 +75,32 @@ public:
         ++numFrames;
     }
 
+    /** Adds what another stretch of the same music holds. */
+    void add (const SumModel& other)
+    {
+        if (other.numFrames == 0) return;
+        if (! matches (other.size, other.rate)) { if (numFrames > 0) return; reset (other.size, other.rate); }
+        std::vector<int> here;
+        for (int key : other.keys) here.push_back (index (key));
+        for (size_t c = 0; c < here.size(); ++c)
+        {
+            if (here[c] < 0) continue;
+            for (int k = 0; k < numBins; ++k) own[(size_t) here[c]][(size_t) k] += other.own[c][(size_t) k];
+            seen[(size_t) here[c]] += other.seen[c];
+            for (size_t d = 0; d < c; ++d)
+            {
+                const auto& from = other.shared[pair ((int) d, (int) c)];
+                if (here[d] < 0 || from.empty()) continue;
+                const bool swap = here[d] > here[c];
+                auto& to = shared[pair (std::min (here[c], here[d]), std::max (here[c], here[d]))];
+                if (to.empty()) to.assign ((size_t) numBins, {});
+                for (int k = 0; k < numBins; ++k) to[(size_t) k] += swap ? std::conj (from[(size_t) k]) : from[(size_t) k];
+                together[pair (std::min (here[c], here[d]), std::max (here[c], here[d]))] += other.together[pair ((int) d, (int) c)];
+            }
+        }
+        numFrames += other.numFrames;
+    }
+
     int frames() const noexcept   { return numFrames; }
     int channels() const noexcept { return (int) keys.size(); }
     int bins() const noexcept     { return numBins; }
@@ -99,6 +125,57 @@ private:
     std::vector<int> keys, seen, together;
     std::vector<std::vector<float>> own;
     std::vector<std::vector<std::complex<float>>> shared;
+};
+
+/** The music in stretches, each a sum model of its own: what holds for every one of them can be
+    told from what belongs to one passage. A handful at most: once there are too many, neighbours
+    are joined two by two and the stretches grow twice as long. */
+class SumStretches
+{
+public:
+    void reset() { parts.clear(); length = 4; }
+    void accumulate (int frameSize, double sampleRate, const int* keys, const FrameSpectrum* const* spectra, int count)
+    {
+        if (! parts.empty() && ! parts.front().matches (frameSize, sampleRate)) reset();
+        if (parts.empty() || parts.back().frames() >= length)
+        {
+            if ((int) parts.size() >= (count <= 16 ? 10 : 6))
+            {
+                std::vector<SumModel> joined;
+                for (size_t i = 0; i < parts.size(); i += 2)
+                {
+                    joined.push_back (std::move (parts[i]));
+                    if (i + 1 < parts.size()) joined.back().add (parts[i + 1]);
+                }
+                parts = std::move (joined);
+                length *= 2;
+            }
+            if (parts.empty() || parts.back().frames() >= length)
+            {
+                parts.emplace_back();
+                parts.back().reset (frameSize, sampleRate);
+            }
+        }
+        int channel[SumModel::maxChannels], present = 0;
+        const FrameSpectrum* there[SumModel::maxChannels];
+        for (int i = 0; i < count && present < SumModel::maxChannels; ++i)
+            if (const int c = parts.back().index (keys[i]); c >= 0) { channel[present] = c; there[present++] = spectra[i]; }
+        parts.back().accumulate (channel, there, present);
+    }
+    int frames() const noexcept { int n = 0; for (auto& p : parts) n += p.frames(); return n; }
+    /** All of it together. */
+    SumModel whole() const { SumModel m; for (auto& p : parts) m.add (p); return m; }
+    /** The stretches long enough to be asked on their own. */
+    std::vector<const SumModel*> list() const
+    {
+        std::vector<const SumModel*> out;
+        for (auto& p : parts) if (p.frames() >= std::max (3, length / 2)) out.push_back (&p);
+        return out;
+    }
+
+private:
+    std::vector<SumModel> parts;
+    int length = 4;
 };
 
 /** One channel's way into the mix. */
@@ -318,6 +395,134 @@ inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bo
 /** Cuts, register by register, in the manner of Clarity. */
 struct SumCuts { float db[Clarity::numBands] {}; };
 
+/** What was decided to keep the balance, and how sure it is. Per register, in dB: how far the
+    sum piles up beyond the top of the spectrum without and with the cuts, and give or take how
+    much from one stretch of the music to the next. */
+struct SumBalance
+{
+    std::vector<SumCuts> cuts;                                          // per microphone, at full strength and for a full share
+    double before[Clarity::numBands] {}, after[Clarity::numBands] {}, doubt[Clarity::numBands] {};
+    int stretches = 0;
+};
+
+/** The sum read by register for any set of cuts: the arithmetic behind keeping the balance. */
+class SumRegisters
+{
+public:
+    static constexpr int registers = Clarity::numBands;
+
+    SumRegisters (const SumBands& sb, int mics, const std::vector<std::complex<double>>& carriedBy, double sampleRate)
+        : numMics (mics), kin (mics + 1), rate (sampleRate), carried (carriedBy), shared ((size_t) (kFineBands * kin * kin)), factor ((size_t) (kin * kFineBands), { 1.0, 0.0 })
+    {
+        // Microphone by microphone rather than path by path (the two capsules of a pair carry the
+        // same cuts): entity 0 is everything that is not ours to touch.
+        for (int b = 0; b < kFineBands; ++b)
+        {
+            has[b] = sb.has[b];
+            parts[b] = sb.parts[b];
+            z[b] = std::polar (1.0, -2.0 * kPi * bandFrequency (b) / sampleRate);
+            if (has[b])
+                for (int bus = 0; bus < 2; ++bus)
+                    for (int p = 0; p < sb.paths; ++p)
+                        for (int d = 0; d < sb.paths; ++d)
+                            shared[(size_t) ((b * kin + sb.mic[(size_t) p] + 1) * kin + sb.mic[(size_t) d] + 1)] += sb.treated[bus][sb.at (b, p, d)];
+        }
+    }
+
+    static bool inRegister (int c, int b) noexcept
+    {
+        const double hz = bandFrequency (b), lo = c == 0 ? 40.0 : Clarity::centre[c] / std::sqrt (2.0), hi = Clarity::centre[c] * std::sqrt (2.0);
+        return hz >= lo && hz < hi;
+    }
+
+    /** Gives every microphone its cuts (all registers, in dB). */
+    void setCuts (const std::vector<SumCuts>& cuts)
+    {
+        for (int m = 0; m < numMics; ++m)
+        {
+            Clarity::Section section[registers];
+            bool active[registers];
+            for (int c = 0; c < registers; ++c)
+            {
+                active[c] = std::abs (cuts[(size_t) m].db[c]) >= 0.01f;
+                if (active[c]) section[c] = Clarity::section (c, cuts[(size_t) m].db[c], rate);
+            }
+            for (int b = 0; b < kFineBands; ++b)
+            {
+                if (! has[b]) continue;
+                auto h = carried[(size_t) (m * kFineBands + b)];
+                for (int c = 0; c < registers; ++c)
+                    if (active[c])
+                    {
+                        const auto& q = section[c];
+                        h *= (q.b0 + q.b1 * z[b] + q.b2 * z[b] * z[b]) / (1.0 + q.a1 * z[b] + q.a2 * z[b] * z[b]);
+                    }
+                factor[(size_t) ((m + 1) * kFineBands + b)] = h;
+            }
+        }
+    }
+    /** The same cuts as another reading of the same microphones. */
+    void copyCuts (const SumRegisters& other) { factor = other.factor; }
+
+    double powerAt (int b) const
+    {
+        // Twice the upper half, and the diagonal: the matrix is its own mirror.
+        double total = 0.0;
+        for (int m = 0; m < kin; ++m)
+        {
+            const auto fm = factor[(size_t) (m * kFineBands + b)];
+            total += std::norm (fm) * shared[(size_t) ((b * kin + m) * kin + m)].real();
+            std::complex<double> row {};
+            for (int n = m + 1; n < kin; ++n) row += std::conj (factor[(size_t) (n * kFineBands + b)]) * shared[(size_t) ((b * kin + m) * kin + n)];
+            total += 2.0 * (fm * row).real();
+        }
+        return total;
+    }
+
+    /** The mark: what the top of the spectrum adds up to, above the last of the cuts. */
+    void setMark()
+    {
+        double now = 0.0, then = 0.0;
+        for (int b = 0; b < kFineBands; ++b)
+            if (has[b] && bandFrequency (b) >= Clarity::centre[registers - 1] * std::sqrt (2.0)) { now += powerAt (b); then += parts[b]; }
+        const double above = then > 0.0 && now > 0.0 ? std::clamp (now / then, 0.8, 4.0) : 1.0;
+        for (int c = 0; c < registers; ++c)
+        {
+            target[c] = 0.0;
+            for (int b = 0; b < kFineBands; ++b)
+                if (has[b] && inRegister (c, b)) target[c] += above * parts[b];
+        }
+    }
+    /** How far register c stands above the mark, in dB. */
+    double excess (int c) const
+    {
+        double total = 0.0;
+        for (int b = 0; b < kFineBands; ++b)
+            if (has[b] && inRegister (c, b)) total += powerAt (b);
+        return target[c] > 0.0 && total > 0.0 ? 10.0 * std::log10 (total / target[c]) : 0.0;
+    }
+    /** What microphone m, by being there, adds to register c beyond its own power. */
+    double brings (int m, int c) const
+    {
+        double total = 0.0;
+        for (int b = 0; b < kFineBands; ++b)
+            if (has[b] && inRegister (c, b))
+                for (int n = 0; n < kin; ++n)
+                    if (n != m + 1)
+                        total += 2.0 * (factor[(size_t) ((m + 1) * kFineBands + b)] * std::conj (factor[(size_t) (n * kFineBands + b)])
+                                        * shared[(size_t) ((b * kin + m + 1) * kin + n)]).real();
+        return target[c] > 0.0 ? total / target[c] : 0.0;
+    }
+
+private:
+    int numMics, kin;
+    double rate, target[registers] {}, parts[kFineBands] {};
+    bool has[kFineBands] {};
+    std::complex<double> z[kFineBands];
+    const std::vector<std::complex<double>>& carried;
+    std::vector<std::complex<double>> shared, factor;
+};
+
 /** Keeping the balance.
 
     Lined up, microphones that share their lows add them in phase: the sum gains several
@@ -329,110 +534,52 @@ struct SumCuts { float db[Clarity::numBands] {}; };
     parts taken one by one, the sum of strangers. No register may add up more than the top of
     the spectrum does (above the last of the cuts). Microphones that are alike all the way up
     add up louder everywhere, and that is the fader's business: what is kept is the balance,
-    not the level. And it is kept against the microphones themselves, not against the accidents
-    of the recording: lows that cancelled as recorded and add up once lined up are lows regained.
+    not the level.
+
+    One set of cuts has to serve the whole piece, so it is judged on every stretch of the music at
+    once (`stretches`, or the whole if there are too few): what helps one passage and hurts the
+    next is not worth much. A deep cut has to earn its depth: the last decibel of excess often
+    asks for five more off a microphone, which hollows it out for next to nothing. And where the
+    excess itself comes and goes from one stretch to the next, less is taken off.
 
     `given` holds what each microphone already carries (the user's Clarity); `carried`, for each
-    microphone and band (numMics x kFineBands), what its phase by frequency really does to it,
-    filter and all; `amount` (0..1) how much of the excess is wanted off: coherence comes first,
-    the compensation is the user's to dose. `excessBefore` and `excessAfter` receive, per register,
-    how far the sum piles up beyond the top of the spectrum without and with the cuts, in dB. */
-inline void solveBalance (const SumBands& sb, int numMics, const std::vector<bool>& adjustable, const std::vector<std::complex<double>>& carried,
-                          const std::vector<SumCuts>& given, double sampleRate, double amount, std::vector<SumCuts>& out,
-                          double* excessBefore = nullptr, double* excessAfter = nullptr)
+    microphone and band (numMics x kFineBands), what its phase by frequency really does to it. */
+inline SumBalance solveBalance (const SumBands& whole, const std::vector<SumBands>& stretches, int numMics, const std::vector<bool>& adjustable,
+                                const std::vector<std::complex<double>>& carried, const std::vector<SumCuts>& given, double sampleRate)
 {
     constexpr int registers = Clarity::numBands;
-    out.assign ((size_t) numMics, {});
-    const auto inRegister = [] (int c, int b)
-    {
-        const double hz = bandFrequency (b), lo = c == 0 ? 40.0 : Clarity::centre[c] / std::sqrt (2.0), hi = Clarity::centre[c] * std::sqrt (2.0);
-        return hz >= lo && hz < hi;
-    };
+    SumBalance out;
+    out.cuts.assign ((size_t) numMics, {});
 
-    // The sum band by band, microphone by microphone rather than path by path (the two capsules
-    // of a pair carry the same cuts): entity 0 is everything that is not ours to touch.
-    const int kin = numMics + 1;
-    std::vector<std::complex<double>> shared ((size_t) (kFineBands * kin * kin));
-    for (int b = 0; b < kFineBands; ++b)
-        if (sb.has[b])
-            for (int bus = 0; bus < 2; ++bus)
-                for (int p = 0; p < sb.paths; ++p)
-                    for (int d = 0; d < sb.paths; ++d)
-                        shared[(size_t) ((b * kin + sb.mic[(size_t) p] + 1) * kin + sb.mic[(size_t) d] + 1)] += sb.treated[bus][sb.at (b, p, d)];
+    std::vector<SumRegisters> views;
+    if (stretches.size() >= 3)
+        for (auto& s : stretches) views.emplace_back (s, numMics, carried, sampleRate);
+    else
+        views.emplace_back (whole, numMics, carried, sampleRate);
+    out.stretches = (int) stretches.size();
+    const double each = 1.0 / (double) views.size();
 
-    // What each microphone carries in each band: its phase by frequency, and its cuts, five small
-    // filters whose effect is worked out afresh at every trial.
-    std::vector<std::complex<double>> z ((size_t) kFineBands), factor ((size_t) (kin * kFineBands), { 1.0, 0.0 });
-    for (int b = 0; b < kFineBands; ++b)
-        z[(size_t) b] = std::polar (1.0, -2.0 * kPi * bandFrequency (b) / sampleRate);
-    double depth[registers] {};                              // how far each register is cut, 0..1, for the microphone most involved
-    std::vector<double> part ((size_t) (numMics * registers), 0.0); // each microphone's share of that, 0..1
-    const auto shape = [&]
+    auto cuts = given;
+    for (auto& v : views) { v.setCuts (cuts); v.setMark(); }
+    std::vector<double> found ((size_t) views.size());
+    double trust[registers];
+    for (int c = 0; c < registers; ++c)
     {
-        for (int m = 0; m < numMics; ++m)
-        {
-            Clarity::Section section[registers];
-            bool active[registers];
-            for (int c = 0; c < registers; ++c)
-            {
-                const double total = (double) given[(size_t) m].db[c] - depth[c] * Clarity::mostDb * part[(size_t) (m * registers + c)];
-                active[c] = std::abs (total) >= 0.01;
-                if (active[c]) section[c] = Clarity::section (c, total, sampleRate);
-            }
-            for (int b = 0; b < kFineBands; ++b)
-            {
-                if (! sb.has[b]) continue;
-                auto h = carried[(size_t) (m * kFineBands + b)];
-                for (int c = 0; c < registers; ++c)
-                    if (active[c])
-                    {
-                        const auto& q = section[c];
-                        const auto w = z[(size_t) b];
-                        h *= (q.b0 + q.b1 * w + q.b2 * w * w) / (1.0 + q.a1 * w + q.a2 * w * w);
-                    }
-                factor[(size_t) ((m + 1) * kFineBands + b)] = h;
-            }
-        }
-    };
-    const auto powerAt = [&] (int b)
-    {
-        double total = 0.0;
-        for (int m = 0; m < kin; ++m)
-        {
-            std::complex<double> row {};
-            for (int n = 0; n < kin; ++n) row += std::conj (factor[(size_t) (n * kFineBands + b)]) * shared[(size_t) ((b * kin + m) * kin + n)];
-            total += (factor[(size_t) (m * kFineBands + b)] * row).real();
-        }
-        return total;
-    };
-
-    // The mark: what the top of the spectrum adds up to, above the last of the cuts.
-    shape();
-    double target[registers] {};
-    {
-        double now = 0.0, then = 0.0;
-        for (int b = 0; b < kFineBands; ++b)
-            if (sb.has[b] && bandFrequency (b) >= Clarity::centre[registers - 1] * std::sqrt (2.0)) { now += powerAt (b); then += sb.parts[b]; }
-        const double above = then > 0.0 && now > 0.0 ? std::clamp (now / then, 0.8, 4.0) : 1.0;
-        for (int c = 0; c < registers; ++c)
-            for (int b = 0; b < kFineBands; ++b)
-                if (sb.has[b] && inRegister (c, b)) target[c] += above * sb.parts[b];
+        double mean = 0.0, squares = 0.0;
+        for (size_t v = 0; v < views.size(); ++v) { found[v] = views[v].excess (c); mean += each * found[v]; }
+        for (double f : found) squares += (f - mean) * (f - mean);
+        out.before[c] = mean;
+        // The spread of the mean; with one stretch only there is nothing to tell it by, and a
+        // decibel is taken for granted.
+        out.doubt[c] = views.size() > 1 ? std::sqrt (squares / (double) ((views.size() - 1) * views.size())) : 1.0;
+        trust[c] = mean > 0.0 ? mean * mean / (mean * mean + out.doubt[c] * out.doubt[c]) : 0.0;
     }
-    const auto excess = [&] (int c)
-    {
-        double total = 0.0;
-        for (int b = 0; b < kFineBands; ++b)
-            if (sb.has[b] && inRegister (c, b)) total += powerAt (b);
-        return target[c] > 0.0 && total > 0.0 ? 10.0 * std::log10 (total / target[c]) : 0.0;
-    };
-    double before[registers];
-    for (int c = 0; c < registers; ++c) before[c] = excess (c);
-    if (excessBefore != nullptr) std::copy (before, before + registers, excessBefore);
 
-    // Each microphone's part in what piles up in a register: what its being there adds to the sum
-    // beyond its own power, through what it shares with everything else. The one most involved is
-    // cut by the full depth, the others in proportion; a part many times smaller than the largest
-    // is as likely chance as kinship, and is left alone.
+    // Each microphone's part in what piles up in a register. The one most involved is cut by the
+    // full depth, the others in proportion; a part many times smaller than the largest is as
+    // likely chance as kinship, and is left alone. And a part does not leap from one register to
+    // the next: read with its neighbours, it makes a gentle slope and not one band dug out alone.
+    std::vector<double> part ((size_t) (numMics * registers), 0.0);
     for (int c = 0; c < registers; ++c)
     {
         double most = 0.0;
@@ -440,19 +587,12 @@ inline void solveBalance (const SumBands& sb, int numMics, const std::vector<boo
         for (int m = 0; m < numMics; ++m)
         {
             if (! adjustable[(size_t) m]) continue;
-            for (int b = 0; b < kFineBands; ++b)
-                if (sb.has[b] && inRegister (c, b))
-                    for (int n = 0; n < kin; ++n)
-                        if (n != m + 1)
-                            here[(size_t) m] += 2.0 * (factor[(size_t) ((m + 1) * kFineBands + b)] * std::conj (factor[(size_t) (n * kFineBands + b)])
-                                                       * shared[(size_t) ((b * kin + m + 1) * kin + n)]).real();
+            for (auto& v : views) here[(size_t) m] += each * v.brings (m, c);
             most = std::max (most, here[(size_t) m]);
         }
         for (int m = 0; m < numMics; ++m)
             part[(size_t) (m * registers + c)] = most > 0.0 && here[(size_t) m] >= 0.12 * most ? here[(size_t) m] / most : 0.0;
     }
-    // A microphone's part does not leap from one register to the next: read with its neighbours,
-    // so that what is cut from it is a gentle slope and not one band dug out on its own.
     for (int m = 0; m < numMics; ++m)
     {
         double raw[registers];
@@ -461,49 +601,76 @@ inline void solveBalance (const SumBands& sb, int numMics, const std::vector<boo
             part[(size_t) (m * registers + c)] = 0.25 * raw[std::max (c - 1, 0)] + 0.5 * raw[c] + 0.25 * raw[std::min (c + 1, registers - 1)];
     }
 
-    // The depths, all registers at once. Neighbouring filters overlap, so many sets of cuts give
-    // the same sum: of those, the gentlest is wanted, one that moves little from a register to
-    // the next and cuts no more than it must. Every register is brought to the mark (neither
-    // above nor below), each depth in turn, until nothing moves.
+    // The depths, all registers at once, each in turn until nothing moves.
+    double depth[registers] {};
+    const auto apply = [&]
+    {
+        for (int m = 0; m < numMics; ++m)
+            for (int c = 0; c < registers; ++c)
+                cuts[(size_t) m].db[c] = (float) (given[(size_t) m].db[c] - depth[c] * Clarity::mostDb * part[(size_t) (m * registers + c)]);
+        views[0].setCuts (cuts);
+        for (size_t v = 1; v < views.size(); ++v) views[v].copyCuts (views[0]);
+    };
     const auto cost = [&]
     {
-        shape();
+        apply();
         double total = 0.0;
         for (int c = 0; c < registers; ++c)
         {
-            const double e = excess (c);
-            total += (before[c] > 0.1 || e < 0.0 ? e * e : 0.0)                              // a register that never piled up is not chased
-                     + 0.02 * depth[c] * depth[c] * Clarity::mostDb * Clarity::mostDb / 16.0  // no more than it must
-                     + (c + 1 < registers ? 1.5 * (depth[c] - depth[c + 1]) * (depth[c] - depth[c + 1]) : 0.0); // gently from one to the next
+            for (auto& v : views)
+                if (const double e = v.excess (c); out.before[c] > 0.1 || e < 0.0) total += each * e * e;            // brought to the mark, neither above nor below
+            const double db = depth[c] * Clarity::mostDb;
+            total += 0.025 * db * db;                                                                                // a deep cut must earn its depth
+            if (c + 1 < registers) total += 1.5 * (depth[c] - depth[c + 1]) * (depth[c] - depth[c + 1]);             // gently from one register to the next
         }
         return total;
     };
-    for (int sweep = 0; sweep < 8; ++sweep)
+    for (int sweep = 0; sweep < 4; ++sweep)
+    {
+        double moved = 0.0;
         for (int c = registers - 1; c >= 0; --c)
         {
+            const double was = depth[c];
             bool any = false;
             for (int m = 0; m < numMics; ++m) any |= part[(size_t) (m * registers + c)] > 0.0;
             if (! any) { depth[c] = 0.0; continue; }
-            double lo = 0.0, hi = 1.0;
-            const double golden = 0.6180339887;
-            double a = hi - golden * (hi - lo), b2 = lo + golden * (hi - lo);
-            depth[c] = a;  double fa = cost();
-            depth[c] = b2; double fb = cost();
-            for (int step = 0; step < 12; ++step)
+            constexpr double golden = 0.6180339887;
+            double lo = sweep == 0 ? 0.0 : std::max (0.0, was - 0.2), hi = sweep == 0 ? 1.0 : std::min (1.0, was + 0.2);
+            double a = hi - golden * (hi - lo), b = lo + golden * (hi - lo);
+            depth[c] = a; double fa = cost();
+            depth[c] = b; double fb = cost();
+            while (hi - lo > 0.012)
             {
-                if (fa < fb) { hi = b2; b2 = a; fb = fa; a = hi - golden * (hi - lo); depth[c] = a; fa = cost(); }
-                else         { lo = a; a = b2; fa = fb; b2 = lo + golden * (hi - lo); depth[c] = b2; fb = cost(); }
+                if (fa < fb) { hi = b; b = a; fb = fa; a = hi - golden * (hi - lo); depth[c] = a; fa = cost(); }
+                else         { lo = a; a = b; fa = fb; b = lo + golden * (hi - lo); depth[c] = b; fb = cost(); }
             }
             depth[c] = 0.5 * (lo + hi);
-            if (depth[c] < 0.01) depth[c] = 0.0;
+            if (depth[c] < 0.012) depth[c] = 0.0;
+            moved = std::max (moved, std::abs (depth[c] - was));
         }
+        if (moved < 0.01) break;
+    }
 
-    for (auto& d : depth) d *= std::clamp (amount, 0.0, 1.0);
-    shape();
     for (int m = 0; m < numMics; ++m)
         for (int c = 0; c < registers; ++c)
-            out[(size_t) m].db[c] = (float) (-depth[c] * Clarity::mostDb * part[(size_t) (m * registers + c)]);
-    for (int c = 0; c < registers && excessAfter != nullptr; ++c)
-        excessAfter[c] = excess (c);
+            out.cuts[(size_t) m].db[c] = (float) (-depth[c] * trust[c] * Clarity::mostDb * part[(size_t) (m * registers + c)]);
+    return out;
+}
+
+/** What is left of the excess with the cuts really in use (`carriedCuts`: all of them, Clarity included). */
+inline void balanceLeft (const SumBands& whole, const std::vector<SumBands>& stretches, int numMics, const std::vector<std::complex<double>>& carried,
+                         const std::vector<SumCuts>& given, const std::vector<SumCuts>& carriedCuts, double sampleRate, double* after)
+{
+    std::fill (after, after + Clarity::numBands, 0.0);
+    const bool many = stretches.size() >= 3;
+    const size_t count = many ? stretches.size() : 1;
+    for (size_t i = 0; i < count; ++i)
+    {
+        SumRegisters v (many ? stretches[i] : whole, numMics, carried, sampleRate);
+        v.setCuts (given);
+        v.setMark();
+        v.setCuts (carriedCuts);
+        for (int c = 0; c < Clarity::numBands; ++c) after[c] += v.excess (c) / (double) count;
+    }
 }
 }

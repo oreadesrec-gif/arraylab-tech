@@ -43,7 +43,7 @@ void DetailView::chooseRef (int r)
 
 void DetailView::update (const MicInfo* info, const Scene& scene, const MicDetail& d)
 {
-    hasMic = info != nullptr && ! isMain (info->state.role);
+    hasMic = info != nullptr && isMic (info->state.role);
     if (hasMic)
     {
         if (info->index != shownSlot) { shownSlot = info->index; followApplied = true; }

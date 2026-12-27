@@ -14,7 +14,8 @@ constexpr double kPi = 3.14159265358979323846;
 inline double bandFrequency (int band) { return 31.25 * std::pow (2.0, band / 12.0); }
 inline double bandPosition (double hz)  { return 12.0 * std::log2 (std::max (hz, 1.0e-3) / 31.25); }
 
-enum class Role { spot = 0, mainL, mainR, mainC, mainPair, outrigger, ambience };
+enum class Role { spot = 0, mainL, mainR, mainC, mainPair, outrigger, ambience,
+                  mixBus }; // not a microphone: an instance on the mix bus, which only listens and tells the levels
 enum class Pattern { omni = 0, wideCardioid, cardioid, superCardioid, hyperCardioid, figure8 };
 enum class ArrayType { ab = 0, ortf, nos, xy, blumlein, decca, custom };
 /** Which main microphone a spot is lined up with. */
@@ -31,6 +32,8 @@ enum class AlignTo { nearest = 0, left, centre, right, average, sum,
                      first }; // the first arrival at the main array, even if a later one is stronger
 
 inline bool isMain (Role r) { return r == Role::mainL || r == Role::mainR || r == Role::mainC || r == Role::mainPair; }
+/** Neither a reference nor the mix bus: something that can be lined up. */
+inline bool isMic (Role r) { return ! isMain (r) && r != Role::mixBus; }
 inline double speedOfSound (double tempC) { return 331.3 + 0.606 * tempC; }
 
 struct Vec2 { double x = 0.0, y = 0.0; };

@@ -8,6 +8,7 @@
 #include "PhaseSync.h"
 #include "SumModel.h"
 #include "Clap.h"
+#include "MixLearner.h"
 #include "Scene.h"
 #include <array>
 #include <atomic>
@@ -32,13 +33,16 @@ struct MicState
     // Alignment.
     bool enabled = true;                // the strip's own on/off: off, the microphone is left as recorded
     bool flip = false;                  // polarity turned over by hand, on top of what the analysis decides
-    double mixLevelDb = 0.0;            // this microphone's level in the mix against the main array
+    double mixLevelDb = 0.0;            // this microphone's level in the mix against the main array, as told by hand
+    bool mixFollowsBus = true;          // ...or as an instance on the mix bus hears it, when there is one
+    double balanceShare = 1.0, clarityShare = 1.0; // 0..1: this microphone's own dose of the session's Balance and Clarity
     AlignTo alignTo = AlignTo::best;
     Strategy strategy = Strategy::automatic;
     bool delayOn = true, polarityOn = true, phaseOn = false;
     double offsetMs = 0.0;              // added after alignment (sessions of earlier versions; no longer offered)
     bool manualDelay = false;           // the delay is set by hand: the analysis no longer decides it
     double manualDelayMs = 0.0;         // that delay; negative moves the microphone earlier than recorded
+    double manualDelayRMs = 0.0;        // the same for the right side, when left and right have each their own
     double phaseAmount = 1.0;           // 0..1: how much of the measured phase is taken out
     double phaseLowHz = 20.0, phaseHighHz = 2000.0; // higher up, phase between distant mics is rarely stable
     double phaseRotationDeg = 0.0;      // phase turn, to the degree, read at phasePivotHz
@@ -52,7 +56,7 @@ struct MicState
     bool panOn = true;
     bool panFollowsPlan = true;         // the pan is where the main pair hears this spot on the plan
     double pan = 0.0;                   // -1 left .. +1 right, used when not following the plan
-    bool timeDifference = false;        // left and right each lined up on their own main microphone
+    bool timeDifference = false;        // left and right each with their own delay: left arrives with main L, right with main R
     bool monoSource = false;            // stereo track carrying a mono mic on its left channel
 
     // A stereo pair is left untouched unless asked: then `pan` moves it and the width narrows it.
@@ -182,8 +186,18 @@ struct MicResults
     // that give the sum back the balance it had as recorded.
     bool sumValid = false;
     float sumTakeOut[kFineBands] {};
-    double sumLag = 0.0;
-    float balanceDb[Clarity::numBands] {};
+    double sumLag = 0.0, sumLagR = 0.0;
+    float balanceDb[Clarity::numBands] {}; // at full strength: the session's Balance and the microphone's own share come on top
+
+    /** Left and right each on their own main microphone: where the left side is to arrive with
+        main L and the right side with main R, as one decision. A stereo spot sends each capsule
+        to its own side; a mono spot goes to both, by two paths. Lags in samples, like a delay's. */
+    struct Sides
+    {
+        bool valid = false;
+        double lag[2] {};
+        double gainDb = 0.0, togetherDb = 0.0; // the sum with the two main microphones, full and even: each side on its own delay, against one delay for both
+    } sides;
     // Hand claps, analysed apart from the music and kept beside it: what they say of this
     // microphone against main L, C and R (a stereo spot as one block, like its delay).
     ClapMeasure clap[3];
@@ -221,6 +235,8 @@ struct MicApplied
     float clarityDb[Clarity::numBands] {}; // what Clarity takes off it, register by register (dB, zero or below)
     bool hasAuto = false;               // the analysis has a delay to offer...
     double autoDelayMs = 0.0;           // ...this one
+    bool split = false;                 // left and right have each their own delay...
+    double autoSideMs[2] {};            // ...and these are the analysis's
     int ref = -1;                       // reference in use
     double delayLms = 0.0, delayRms = 0.0;
     float gainL = 1.0f, gainR = 1.0f;
@@ -247,10 +263,17 @@ struct MicInfo
     double sampleRate = 0.0;
     int blockSize = 0, numIn = 0, numOut = 0;
     bool hasPlayhead = false, playing = false;
+    // Its level in the mix against the main array: the one reckoned with, whether it came from the
+    // mix bus, and what the bus says now.
+    double levelDb = 0.0, levelNowDb = 0.0;
+    bool levelFromBus = false, levelHeardNow = false;
+    double panInMix = 0.0;              // -1 left .. +1 right, from the bus
 
-    bool isStereoPair() const noexcept { return numIn == 2 && ! state.monoSource && ! isMain (state.role); }
+    /** Left and right can each have a delay: the plugin leaves in stereo, or two linked mono tracks make the pair. */
+    bool canSplit() const noexcept      { return isMic (state.role) && (numOut == 2 || partnerIndex >= 0); }
+    bool isStereoPair() const noexcept { return numIn == 2 && ! state.monoSource && isMic (state.role); }
     /** Anything that leaves the plugin in stereo can be panned by it. */
-    bool canPan() const noexcept       { return numOut == 2 && ! isMain (state.role); }
+    bool canPan() const noexcept       { return numOut == 2 && isMic (state.role); }
     bool panIsOn() const noexcept      { return canPan() && (isStereoPair() ? state.pairPanOn : state.panOn); }
 };
 
@@ -288,6 +311,12 @@ struct CheckData
     double evenBefore = 0.0, evenAfter = 0.0;        // the bumps and dips of those curves, in dB (80 Hz to 8 kHz)
     static constexpr int maxIssues = 4;
     struct Issue { double hz = 0.0, db = 0.0; int slotA = -1, slotB = -1; }; // db: how far it stands out from its surroundings
+    // The stereo image: how alike left and right are in each band (1: the same, 0: nothing in
+    // common, below: against each other), and which side is louder (dB, above zero: the right).
+    bool hasImage = false;
+    float likeBefore[numBands] {}, likeAfter[numBands] {}, leanBefore[numBands] {}, leanAfter[numBands] {};
+    double widthBefore = 0.0, widthAfter = 0.0;      // sides against middle, dB, 200 Hz to 8 kHz each octave counting the same
+    double sideBefore = 0.0, sideAfter = 0.0;        // right against left, dB, likewise
     int numIssues = 0;                               // the worst of them in the sum as it is heard now...
     Issue issues[maxIssues];                         // ...and the two microphones that make each
 };
@@ -337,7 +366,7 @@ public:
         std::atomic<float> bypassGainL { 1.0f }, bypassGainR { 1.0f };
         std::atomic<float> crossLR { 0.0f }, crossRL { 0.0f }; // stereo pair being panned: left into right, right into left
         std::atomic<int> bypassDelay { 0 };                  // the session latency alone
-        std::atomic<bool> phaseOn { false }, fromMono { false }, isMain { false };
+        std::atomic<bool> phaseOn { false }, fromMono { false }, isMain { false }, isBus { false };
         std::atomic<float> turnDeg { 0.0f }, turnPivotHz { 250.0f };       // the phase stage: off at 0 degrees
         std::atomic<float> clarityDb[Clarity::numBands] {};                 // Clarity: cuts by register
     };
@@ -357,9 +386,13 @@ public:
     // Real-time safe: call from processBlock.
     void push (int slot, const float* ch0, const float* ch1, int numSamples,
                bool hasPlayhead, bool playing, juce::int64 timelinePos) noexcept;
+    /** What leaves the plugin, kept only while an instance listens on the mix bus. */
+    void pushOutput (int slot, const float* ch0, const float* ch1, int numSamples, juce::int64 timelinePos) noexcept;
     const Live& live (int slot) const noexcept        { return slots[(size_t) slot].live; }
     bool bypassed() const noexcept                    { return bypassAll.load(); }
-    float outputTrim() const noexcept                 { return matchOn.load() && ! bypassAll.load() ? matchGain.load() : 1.0f; }
+    float outputTrim() const noexcept                 { return (matchOn.load() || blindOn.load()) && ! bypassAll.load() ? (modelMatch.load() > 0.0f ? modelMatch.load() : matchGain.load()) : 1.0f; }
+    /** 1, or 0 for the moment it takes to change what is heard in a blind test. */
+    float blindGain() const noexcept                  { return blindDip.load() ? 0.0f : 1.0f; }
 
     /** Latency every instance reports to the host in a given precision mode. */
     static int latencyFor (int precision, double sampleRate);
@@ -406,6 +439,39 @@ public:
     double analysedSeconds() const noexcept           { return analysedTime.load(); }
     void placeFromAnalysis (int slot);
 
+    /** The mix, as an instance on the mix bus hears it: every track's level and place between left
+        and right, against the main array. Read while the music plays; reckoned with from the next
+        Stop of the analysis, or when asked for. */
+    struct MixState
+    {
+        bool present = false;       // there is an instance on the mix bus
+        bool heard = false;         // the tracks were recognised in it, and the levels can be used
+        double explained = 0.0;     // how much of the bus the tracks account for, 0..1
+        double offsetMs = 0.0;      // how much later than the tracks the bus runs
+        double movedDb = 0.0;       // the furthest a level now stands from the one reckoned with
+        bool inUse = false;         // some levels in use came from the bus
+    };
+    MixState getMix() const;
+    void useMixLevels();
+
+    /** A blind test, at equal loudness: two or three ways of hearing the session behind buttons
+        1, 2, 3, dealt again after every vote. -1 stands for Bypass, 0..2 for settings A, B, C. */
+    struct Blind
+    {
+        bool on = false, revealed = false;
+        int count = 0, choices[3] { -1, -1, -1 }, order[3] {}, playing = 0, rounds = 0, wins[3] {};
+    };
+    Blind getBlind() const;
+    bool canMatchLevels() const noexcept              { return modelMatch.load() > 0.0f; }
+    bool hasShot (int index) const;
+    void startBlind (const std::vector<int>& choices);
+    void playBlind (int button);
+    void voteBlind (int button);
+    void revealBlind();
+    void endBlind();
+    /** Message thread, a few times a second: carries out what the blind test asked for. */
+    void blindTick();
+
     // Detail: the correlation of one microphone against one reference.
     void setDetailFocus (int slot, int ref)           { detailSlot = slot; detailRef = ref; }
     MicDetail getDetail() const;
@@ -417,7 +483,7 @@ public:
 
     /** Keeping the balance: per register (see Clarity), how far the microphones pile up beyond
         what they do at the top of the spectrum, without and with the cuts, in dB. */
-    struct Balance { bool valid = false; double before[Clarity::numBands] {}, after[Clarity::numBands] {}; };
+    struct Balance { bool valid = false; double before[Clarity::numBands] {}, after[Clarity::numBands] {}, doubt[Clarity::numBands] {}; int stretches = 0; };
     Balance getBalance() const;
     /** Nudges the phase of every phase-corrected microphone towards the whole sum, over a few passes of music. */
     void startRefine (int passes = 3);
@@ -442,6 +508,15 @@ private:
         juce::CriticalSection ringLock; // guards ring reallocation
         juce::HeapBlock<float> ring[2];
         int ringSize = 0;
+
+        // What leaves the plugin, for the mix bus to be read against.
+        juce::HeapBlock<float> out[2];
+        std::atomic<int> outSize { 0 };
+        std::atomic<juce::int64> outEnd { 0 }, outRun { 0 };
+        juce::int64 outExpected = -1; // audio thread only
+        /** Gain from each output to the left and right of the mix, the main array at one. */
+        struct MixGain { bool valid = false; double g[2][2] {}; };
+        MixGain mix, heardMix;         // reckoned with; heard now (stateLock)
 
         // guarded by Hub::stateLock
         MicState state;
@@ -512,6 +587,14 @@ private:
     void run() override;
     void analyse();
     void analyseClaps();
+    void learnMix();
+    bool readOutput (Slot&, int channel, juce::int64 start, int length, float* dest);
+    void takeMixLevels();                                             // stateLock held
+    double levelDbOf (const Slot&, const Slot::MixGain&) const;       // stateLock held
+    double levelInUseDb (int slot) const;                             // stateLock held
+    void findSides (const Target&, double sampleRate, const Benefit&, const ArrivalResult* attacks, MicResults::Sides&);
+    /** One channel's ways into the mix, as recorded and as treated (stateLock held). */
+    std::vector<SumPath> waysOf (int slot, int channel) const;
     void readout (const Target&, double sampleRate);
     void findBest (const Target&, double sampleRate, DelayResult* left, DelayResult* right, const ArrivalResult* attacks, Benefit& best);
     std::vector<const DelayEstimator*> judgesFor (const Target&) const;
@@ -546,7 +629,23 @@ private:
     juce::int64 clapPos = -1;
     std::unique_ptr<ClapMatcher> clapMatcher;
     std::vector<float> clapReference, clapTarget;
-    std::atomic<float> matchGain { 1.0f };
+    std::atomic<float> matchGain { 1.0f }, modelMatch { 0.0f }; // the second from the sum model: known at once, 0 without one
+    std::atomic<bool> blindOn { false }, blindDip { false };
+    Blind blind;                            // stateLock
+    int blindWanted = -1, blindResumeShot = 0;
+    bool blindResumeBypass = false;
+    juce::uint32 blindSince = 0;
+    void blindApply (int button);
+    void dealBlind();
+    struct SceneShot { bool has = false; double leadMs = 0.0, clarity = 0.0, balance = 1.0; } sceneShots[3];
+
+    // the mix bus: analysis thread, results under stateLock
+    MixLearner mixLearner;
+    std::unique_ptr<FrameSpectrum> mixBusSpectrum[2];
+    std::vector<std::unique_ptr<FrameSpectrum>> outputSpectra;
+    juce::int64 mixPos = -1;
+    MixState mixState;
+    std::atomic<bool> busPresent { false };
     std::atomic<int> precisionMode { 0 }, soloSlot { -1 }, activeSnapshot { 0 };
     std::atomic<double> analysedTime { 0.0 }, sessionShift { 0.0 };
     std::atomic<bool> checkActive { false };
@@ -586,13 +685,17 @@ private:
     // The sum as a whole: what every two channels share, gathered by the analysis (modelLock),
     // and read for the treatment in use.
     juce::CriticalSection modelLock;
-    SumModel sumModel;
+    SumStretches sumStretches;
+    SumModel sumModel;                              // all the stretches together
     SumBands sumBands;
-    juce::int64 sumSignature = 0, turnSignature = 0;
+    std::vector<SumBands> stretchBands;             // the same treatment read on each stretch
+    SumBalance solvedBalance;
+    juce::int64 sumSignature = 0, turnSignature = 0, balanceSignature = 0;
     std::vector<SumTurn> sumTurns;                  // phase by frequency as worked out...
     std::vector<std::complex<double>> sumCarried;   // ...and as each microphone's filter really gives it, per band
     Balance balanceData;
     double corrState[5] {};
+    struct ImageSum { double ll = 0.0, rr = 0.0, lr = 0.0; } imageBefore[CheckData::numBands], imageAfter[CheckData::numBands];
     juce::int64 checkPos = -1;
     int checkedFocus = -2;
     bool checkPrimed = false;

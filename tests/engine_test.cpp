@@ -8,6 +8,7 @@
 #include "PhaseSync.h"
 #include "SumModel.h"
 #include "Clap.h"
+#include "MixLearner.h"
 #include "PianoScene.h"
 #include <cmath>
 #include <cstdarg>
@@ -670,12 +671,31 @@ static bool sumCase (const Fft& fft)
     const std::vector<bool> adjustable { true, true };
     const std::vector<std::complex<double>> untouched ((size_t) (2 * kFineBands), { 1.0, 0.0 });
     const std::vector<SumCuts> none (2);
-    std::vector<SumCuts> cuts, half;
-    double before[Clarity::numBands], after[Clarity::numBands], halfAfter[Clarity::numBands];
-    solveBalance (bands, 2, adjustable, untouched, none, kRate, 1.0, cuts, before, after);
-    solveBalance (bands, 2, adjustable, untouched, none, kRate, 0.5, half, nullptr, halfAfter);
+    // Judged on the music in stretches, as the plugin does: one model per five seconds.
+    SumStretches pieces;
+    const int keys[3] = { 0, 2, 4 };
+    for (int p = 0; p + kFrame <= len; p += kHop)
+    {
+        for (int c = 0; c < 3; ++c) spectrum[c].compute (fft, signal[c]->data() + p);
+        pieces.accumulate (kFrame, kRate, keys, spectra, 3);
+    }
+    const auto together = pieces.whole();
+    double furthest = 0.0;
+    for (int k = 1; k < model.bins(); k += 7)
+        furthest = std::max (furthest, std::abs (together.between (together.find (0), together.find (2), k) - model.between (0, 1, k)) / (std::abs (model.between (0, 1, k)) + 1.0e-9));
+    std::vector<SumBands> stretches;
+    for (auto* m : pieces.list()) { stretches.emplace_back(); stretches.back().build (*m, way, kRate); }
+    const auto solved = solveBalance (bands, stretches, 2, adjustable, untouched, none, kRate);
+    const auto& cuts = solved.cuts;
+    const auto* before = solved.before;
+    auto half = cuts;
+    for (auto& c : half) for (auto& db : c.db) db *= 0.5f;
+    double after[Clarity::numBands], halfAfter[Clarity::numBands];
+    balanceLeft (bands, stretches, 2, untouched, none, cuts, kRate, after);
+    balanceLeft (bands, stretches, 2, untouched, none, half, kRate, halfAfter);
     double strangerMost = 0.0, left = 0.0;
     for (int c = 0; c < Clarity::numBands; ++c) { strangerMost = std::max (strangerMost, (double) std::abs (cuts[1].db[c])); if (c <= 2) left = std::max (left, std::abs (after[c])); }
+    const bool sameModel = furthest < 1.0e-3 && stretches.size() >= 3;
 
     // 3. A microphone that hears the instrument through a stage turning its phase (90 degrees
     //    behind at 300 Hz): the phase to take out is that stage's, and nothing is taken out of the stranger.
@@ -763,13 +783,13 @@ static bool sumCase (const Fft& fft)
     const float flat[kFineBands] {};
     const double click = lasts (flat), through = lasts (gentle.takeOut);
 
-    const bool ok = worst < 0.25 && before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.2
-                    && std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > 0.3 && halfAfter[1] < before[1]
+    const bool ok = worst < 0.25 && before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.5 * before[1] && sameModel
+                    && std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > left && halfAfter[1] < before[1]
                     && std::abs (found - wanted) < 12.0 && strangerTurn < 3.0 && leapMost < 3.0 && gentleOff < 6.0 && through < 1.15 * click;
     report ("the sum, foretold", worst < 0.25, "what lining up does to the sum, by register: the model is within %.2f dB of the sum itself", worst);
-    report ("the sum, its balance kept", before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.2,
-            "lows pile up by %.1f dB: %.1f dB off the microphone that brings them, %.1f off the stranger, %.2f dB left", before[1], cuts[0].db[1], -strangerMost, left);
-    report ("the sum, half compensated", std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > 0.3 && halfAfter[1] < before[1],
+    report ("the sum, its balance kept", before[1] > 1.0 && cuts[0].db[1] < -2.0f && strangerMost < 0.3 && left < 0.5 * before[1] && sameModel,
+            "lows pile up by %.1f +/-%.1f dB (%d stretches): %.1f dB off the microphone that brings them, %.1f off the stranger, %.2f left", before[1], solved.doubt[1], solved.stretches, cuts[0].db[1], -strangerMost, left);
+    report ("the sum, half compensated", std::abs (half[0].db[1] - 0.5f * cuts[0].db[1]) < 0.01f && halfAfter[1] > left && halfAfter[1] < before[1],
             "at 50 %%: %.1f dB off, %.1f dB of the %.1f left", half[0].db[1], halfAfter[1], before[1]);
     report ("the sum, in phase", std::abs (found - wanted) < 12.0 && strangerTurn < 3.0, "a stage of %.0f deg at 300 Hz in a microphone's path: %.0f deg taken out of it; out of the stranger, %.1f",
             wanted, found, strangerTurn);
@@ -837,6 +857,71 @@ static bool clapCase()
                    clapsFound, m.count, m.lag, trueLag, m.spread, m.polarity, m.quality, none.count);
 }
 
+// The mix read back from the mix bus: a main pair, a spot that hears the same instrument (at -8 dB,
+// leaning left), a mono track panned right, a muted one; a room and a singer without the plugin
+// on top, and the whole of it 240 samples late.
+static bool mixCase (const Fft& fft)
+{
+    const int len = (int) (kRate * 24.0);
+    const auto source = programme (len, 301), hallL = programme (len, 302), hallR = programme (len, 303), other = programme (len, 304), singer = programme (len, 305), own = programme (len, 306);
+    std::vector<std::vector<float>> out (6, std::vector<float> ((size_t) len));
+    const auto at = [&] (const std::vector<float>& v, int i) { return i >= 0 ? v[(size_t) i] : 0.0f; };
+    for (int i = 0; i < len; ++i)
+    {
+        out[0][(size_t) i] = source[(size_t) i] + 0.6f * hallL[(size_t) i];                     // main L
+        out[1][(size_t) i] = at (source, i - 9) + 0.6f * hallR[(size_t) i];                     // main R
+        out[2][(size_t) i] = 1.2f * at (source, i - 1) + 0.3f * own[(size_t) i];                // spot L, lined up
+        out[3][(size_t) i] = 1.1f * at (source, i - 4) + 0.3f * at (own, i - 7);                // spot R
+        out[4][(size_t) i] = other[(size_t) i];                                                  // mono
+        out[5][(size_t) i] = 0.8f * at (other, i - 30) + 0.2f * source[(size_t) i];              // muted
+    }
+    const double fader = 0.7, want[6][2] = { { fader, 0.0 }, { 0.0, fader }, { 0.398 * fader, 0.0 }, { 0.0, 0.25 * fader }, { 0.2 * fader, 0.6 * fader }, { 0.0, 0.0 } };
+    std::vector<float> bus[2] { std::vector<float> ((size_t) len), std::vector<float> ((size_t) len) };
+    for (int b = 0; b < 2; ++b)
+        for (int i = 0; i < len; ++i)
+        {
+            double v = 0.15 * singer[(size_t) i];
+            for (int o = 0; o < 6; ++o) v += want[o][b] * at (out[(size_t) o], i - 240);
+            for (int echo = 1; echo <= 6; ++echo) v += 0.06 * at (source, i - 240 - echo * (1500 + 131 * b)); // the room of a reverberation unit
+            bus[b][(size_t) i] = (float) v;
+        }
+
+    MixLearner learner;
+    std::vector<FrameSpectrum> spectra (8, FrameSpectrum (kFrame));
+    std::vector<const FrameSpectrum*> outputs;
+    std::vector<int> keys;
+    for (int o = 0; o < 6; ++o) { outputs.push_back (&spectra[(size_t) o]); keys.push_back (o); }
+    for (int p = 0; p + kFrame <= len; p += kFrame)
+    {
+        for (int o = 0; o < 6; ++o) spectra[(size_t) o].compute (fft, out[(size_t) o].data() + p);
+        for (int b = 0; b < 2; ++b) spectra[(size_t) (6 + b)].compute (fft, bus[b].data() + p);
+        learner.accumulate (fft, kRate, keys, outputs, spectra[6], spectra[7]);
+    }
+    const auto readings = learner.solve();
+    double worst = 0.0;
+    bool all = readings.size() == 6;
+    for (size_t o = 0; o < readings.size(); ++o)
+        for (int b = 0; b < 2; ++b)
+        {
+            all &= readings[o].valid || std::abs (readings[o].gain[b]) < 0.05;
+            worst = std::max (worst, std::abs (readings[o].gain[b] - want[o][b]) / fader);
+        }
+    // And a bus these tracks never reached.
+    MixLearner lost;
+    for (int p = 0; p + kFrame <= len; p += kFrame)
+    {
+        for (int o = 0; o < 4; ++o) spectra[(size_t) o].compute (fft, out[(size_t) o].data() + p);
+        for (int b = 0; b < 2; ++b) spectra[(size_t) (6 + b)].compute (fft, (b == 0 ? singer : hallR).data() + p);
+        spectra[7].compute (fft, singer.data() + p);
+        lost.accumulate (fft, kRate, { 0, 1, 2, 3 }, { outputs[0], outputs[1], outputs[2], outputs[3] }, spectra[6], spectra[7]);
+    }
+    bool none = true;
+    for (auto& r : lost.solve()) none &= ! r.valid;
+    const bool ok = all && worst < 0.04 && learner.offset() == 240 && learner.explained() > 0.7 && none;
+    return report ("the mix, read from the bus", ok, "every gain within %.3f of its own (main at 1), bus %d samples late, %.0f %% accounted for; spot %.1f dB (want -8.0)%s",
+                   worst, learner.offset(), 100.0 * learner.explained(), readings.size() == 6 && readings[0].gain[0] > 0.0 ? 20.0 * std::log10 (std::abs (readings[2].gain[0]) / readings[0].gain[0]) : 0.0, none ? "" : "; heard in a bus it never reached");
+}
+
 int main()
 {
     Fft fft (kFrame);
@@ -867,5 +952,6 @@ int main()
     ok &= togetherCase();
     ok &= sumCase (fft);
     ok &= clapCase();
+    ok &= mixCase (fft);
     return ok ? 0 : 1;
 }
