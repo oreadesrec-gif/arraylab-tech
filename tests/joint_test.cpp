@@ -247,7 +247,7 @@ int main()
                      delayOnly, inPhase, rf.applied.phaseTaps, rg.applied.phaseTaps, -rf.applied.correction[at300] * 180.0 / kPi, -rg.applied.correction[at300] * 180.0 / kPi);
         // Out of the plugins, band by band: where G stands against F, and how alike the two are.
         double furthest = 0.0, least = 1.0;
-        for (double hz : { 60.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 2800.0, 4000.0, 5000.0, 6300.0, 7500.0 })
+        for (double hz : { 60.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 2800.0, 4000.0, 5000.0, 6300.0 }) // asked for up to 8 kHz, it fades out over the last sixth of an octave
         {
             std::complex<double> cross {}; double pf = 0.0, pg = 0.0;
             for (int k = -8; k <= 8; ++k)
@@ -268,7 +268,7 @@ int main()
         // plain likeness cannot reach 1.)
         // (Each leans on the main microphone first, which counts double, and on the other next: 18 degrees apart they still add to within a tenth of a decibel of all they can.)
         check (rf.results.jointValid && rg.results.jointValid && rg.applied.phaseTaps > 0 && inPhase > delayOnly + 0.3 && furthest < 18.0 && least > 0.98,
-               "F and G: put in phase together, they come out within a few degrees of each other from 60 Hz to 7.5 kHz");
+               "F and G: put in phase together, they come out within a few degrees of each other from 60 Hz to 6.3 kHz");
     }
 
     // The others are still lined up: the choice is made microphone by microphone.
