@@ -35,7 +35,7 @@ public:
     {
         explicit Columns (int width);
         juce::Range<int> name, on, delayIn, sides, delay, nudge, treat, polarityIn, flip, turnIn, turn, measured, byFreq, cuts, result, solo, lock;
-        static constexpr int least = 1000;
+        static constexpr int least = 1010;
     };
 
 private:
@@ -49,7 +49,8 @@ private:
     juce::Slider lead, clarity, balance;
     juce::Label leadLabel { {}, "MAIN ARRAY LEADS BY" }, clarityLabel { {}, "CLARITY" }, balanceLabel { {}, "BALANCE" }, levelsLabel { {}, "LEVELS IN THE MIX" }, levelsText;
     RegisterMeter meter;
-    juce::TextButton useLevels { "Use the levels now" };
+    juce::TextButton useLevels { "Use the levels now" }, allPhase { "Freq: all" };
+    bool allTurned = false;
     juce::Rectangle<int> cards[3];
     bool refreshing = false;
 };

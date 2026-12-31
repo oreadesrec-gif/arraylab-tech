@@ -175,7 +175,7 @@ Inspector::Inspector (Hub& h) : hub (h)
     phaseHigh = &slider ("By frequency: up to", 200.0, 20000.0, 1.0, " Hz", mic, notMain);
     phaseLow->setSkewFactorFromMidPoint (200.0);
     phaseHigh->setSkewFactorFromMidPoint (2000.0);
-    help ("Phase by frequency turns the microphone towards everything else in the mix, a third of an octave at a time and only where it is like something else there: a click through it stays a click. Its filter needs a little of the delay to work in.", notMain, 58);
+    help ("Phase by frequency turns the microphone towards the main array and everything else in the mix, by the smoothest curve that does it: a click through it stays a click. Its filter needs a little of the delay to work in.", notMain, 58);
 
     header ("SESSION");
     allowAdvance = &toggle (sc);
@@ -444,7 +444,10 @@ void Inspector::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
                  << "Delay:  " << (! m.delayOn ? juce::String ("bypassed") : ! a.linedUp && std::abs (a.delayLms) < 1.0e-6 ? juce::String ("none") : delayText) << "\n"
                  << "Polarity:  " << (! m.polarityOn ? "bypassed" : a.polarity < 0 ? "flipped" : "as recorded") << "\n"
                  << "Phase turn:  " << (! m.rotationOn ? juce::String ("bypassed") : a.turnActive ? degrees (m.phaseRotationDeg) + " at " + juce::String (juce::roundToInt (m.phasePivotHz)) + " Hz" : juce::String ("none")) << "\n"
-                 << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting") << "\n";
+                 << "Phase by frequency:  " << (! m.phaseOn ? "off" : a.phaseTaps > 0 ? "on" : "waiting");
+            if (info->results.phaseKnown)
+                text << (m.phaseOn ? ",  the sum " : ",  would bring the sum ") << ui::signedDb (info->results.phaseGainDb, 2);
+            text << "\n";
             if (a.clarityDb[0] < -0.05f || a.clarityDb[1] < -0.05f || a.clarityDb[2] < -0.05f || a.clarityDb[3] < -0.05f)
                 text << "Lightened (Balance, Clarity):  " << juce::String (a.clarityDb[0], 1) << " dB under 90 Hz,  " << juce::String (a.clarityDb[1], 1) << " at 125,  "
                      << juce::String (a.clarityDb[2], 1) << " at 250,  " << juce::String (a.clarityDb[3], 1) << " at 500,  " << juce::String (a.clarityDb[4], 1) << " at 1 k\n";

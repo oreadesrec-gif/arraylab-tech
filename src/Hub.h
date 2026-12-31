@@ -44,7 +44,7 @@ struct MicState
     double manualDelayMs = 0.0;         // that delay; negative moves the microphone earlier than recorded
     double manualDelayRMs = 0.0;        // the same for the right side, when left and right have each their own
     double phaseAmount = 1.0;           // 0..1: how much of the measured phase is taken out
-    double phaseLowHz = 20.0, phaseHighHz = 2000.0; // higher up, phase between distant mics is rarely stable
+    double phaseLowHz = 20.0, phaseHighHz = 4000.0; // higher up, phase between distant mics is rarely stable
     double phaseRotationDeg = 0.0;      // phase turn, to the degree, read at phasePivotHz
     double phasePivotHz = 250.0;        // where the turn is exact; it eases off below and grows above, as an analogue phase stage does
     double phaseTrimMs = 0.0;           // the touch of delay the measured turn was found with; goes in and out with it
@@ -187,6 +187,11 @@ struct MicResults
     bool sumValid = false;
     float sumTakeOut[kFineBands] {};
     double sumLag = 0.0, sumLagR = 0.0;
+    // Phase by frequency as it would be, or is, once switched on: the turn per band, and what it
+    // brings to the sum. Known as soon as the analysis is stopped, whether it is in use or not.
+    bool phaseKnown = false;
+    float phaseTurns[kFineBands] {};
+    double phaseGainDb = 0.0;
     float balanceDb[Clarity::numBands] {}; // at full strength: the session's Balance and the microphone's own share come on top
 
     /** Left and right each on their own main microphone: where the left side is to arrive with
@@ -691,7 +696,8 @@ private:
     std::vector<SumBands> stretchBands;             // the same treatment read on each stretch
     SumBalance solvedBalance;
     juce::int64 sumSignature = 0, turnSignature = 0, balanceSignature = 0;
-    std::vector<SumTurn> sumTurns;                  // phase by frequency as worked out...
+    std::vector<SumTurn> sumTurns, sumOffered;      // phase by frequency as worked out (the second: with every microphone taking part)...
+    juce::int64 offeredSignature = 0;
     std::vector<std::complex<double>> sumCarried;   // ...and as each microphone's filter really gives it, per band
     Balance balanceData;
     double corrState[5] {};

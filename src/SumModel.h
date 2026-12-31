@@ -200,6 +200,7 @@ struct SumBands
     double recorded[kFineBands] {};                    // power of the sum as recorded, the two buses together
     double parts[kFineBands] {};                       // power of the parts as treated, taken one by one: the sum of strangers
     bool has[kFineBands] {};
+    double averages[kFineBands] {};                    // how many separate readings stand behind each band (0: exact)
 
     void build (const SumModel& model, const std::vector<SumPath>& way, double sampleRate)
     {
@@ -210,6 +211,7 @@ struct SumBands
         std::fill (std::begin (recorded), std::end (recorded), 0.0);
         std::fill (std::begin (parts), std::end (parts), 0.0);
         std::fill (std::begin (has), std::end (has), false);
+        std::fill (std::begin (averages), std::end (averages), 0.0);
 
         std::vector<std::complex<double>> turned ((size_t) (2 * paths));
         for (int k = 1; k < model.bins(); ++k)
@@ -218,6 +220,7 @@ struct SumBands
             const int b = (int) std::lround (bandPosition (hz));
             if (hz < 28.0 || b < 0 || b >= kFineBands) continue;
             has[b] = true;
+            averages[b] += 0.33 * model.frames(); // frames overlap by half, and neighbouring bins of a window repeat each other
             for (int c = 0; c < paths; ++c)
             {
                 const auto stage = way[(size_t) c].stage.active ? phaseTurnResponse (way[(size_t) c].stage, hz, sampleRate) : std::complex<double> (1.0, 0.0);
@@ -263,19 +266,27 @@ struct SumTurn { float takeOut[kFineBands] {}; };
 /** Phase by frequency, for the sum as a whole.
 
     Each microphone is turned, band by band, towards everything else that reaches the mix: the
-    main array and the other microphones as they stand. Two rules keep it honest. The phase is
-    read a third of an octave at a time, so that it moves gently with frequency: a correction
-    that leaps from one band to the next is a filter that rings, and a click through it comes
-    out smeared. And it is applied only where the microphone is like something else in the mix
-    (the main array, or another microphone): where it shares next to nothing with any of them,
-    turning it gains nothing, and nothing is done. Nor is anything done where the phase does not
-    agree with itself across that third of an octave: through a room two microphones can be
-    alike and yet stand at a different angle every few hertz, and following that is ringing. */
+    main array, which counts double, and the other microphones as they stand. A correction that
+    leaps from one band to the next is a filter that rings, and a click through it comes out
+    smeared. So the phase is read a third of an octave at a time, and then the whole curve is
+    chosen at once: of all the curves there are, from the bottom of the spectrum to the top, the
+    one that adds most to the sum for the least haste in getting from one angle to the next. Where
+    the microphone shares much with the rest, the curve follows what was read; where it shares
+    little, or the reading contradicts itself, it takes the smoothest way from one sure place to
+    the next. It is never turned by half: a third of the angle is not a third of the gain.
+
+    (Until version 1.7 the angle was scaled down wherever the likeness was not strong. On a real
+    piano it seldom is above a few hundred hertz, although it reads alike from one half of the take
+    to the other: hardly anything was ever turned, and most of what there was to gain was left.) */
 inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bool>& corrected, std::vector<SumTurn>& out)
 {
     constexpr int reach = 12;
-    constexpr double sigma = 4.0, alike = 0.15, wholly = 0.45; // a third of an octave; how alike before anything is done, and before everything is
-    constexpr double torn = 0.3, agreed = 0.7;                 // how far the phase must agree with itself across that third of an octave
+    constexpr double sigma = 4.0;            // a third of an octave
+    constexpr double haste = 0.08;           // what a leap from one band to the next costs (per radian squared, against a share of the sum's power)
+    constexpr double still = 0.001;          // between two turns as good as each other, the lesser
+    constexpr double leastDb = 0.05;         // a microphone whose turn brings less than this to the sum is left as it is
+    constexpr double mainCounts = 2.0, topHz = 8000.0; // the user's own range is applied to the result
+    constexpr int angles = 48;               // the curve is looked for in steps of 7.5 degrees
     out.assign ((size_t) numMics, {});
 
     // Who each microphone can be like: every other microphone, and what is not ours to touch
@@ -298,7 +309,7 @@ inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bo
 
     // The same window leaning along a slope: for a leftover delay of so many milliseconds, what
     // each neighbouring band must be turned back by to be read with the band in the middle.
-    constexpr int slopes = 31;
+    constexpr int slopes = 17;
     constexpr double mostMs = 0.3;
     std::vector<std::complex<double>> lean ((size_t) (slopes * kFineBands * (2 * reach + 1)));
     for (int t = 0; t < slopes; ++t)
@@ -309,10 +320,25 @@ inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bo
                 lean[(size_t) ((t * kFineBands + b) * (2 * reach + 1) + i + reach)]
                     = window[i + reach] * std::polar (1.0, 2.0 * kPi * (bandFrequency (b + i) - bandFrequency (b)) * seconds);
             }
-    std::vector<std::complex<double>> total ((size_t) kFineBands);
-    std::vector<float> next ((size_t) kFineBands);
+    std::vector<std::complex<double>> total ((size_t) kFineBands), share ((size_t) kFineBands);
+    std::vector<double> whole ((size_t) kFineBands, 0.0), worth ((size_t) angles), carried ((size_t) angles);
+    std::vector<int> back ((size_t) (kFineBands * angles));
+    double leap[angles];
+    std::complex<double> unit[angles];
+    for (int a = 0; a < angles; ++a)
+    {
+        const double turn = 2.0 * kPi * std::min (a, angles - a) / angles;
+        leap[a] = haste * turn * turn;
+        unit[a] = std::polar (1.0, -2.0 * kPi * a / angles);
+    }
+    for (int b = 0; b < kFineBands; ++b)
+        for (int i = -reach; i <= reach; ++i)
+            if (const int nb = b + i; nb >= 0 && nb < kFineBands && sb.has[nb])
+                for (int e = 0; e < kin; ++e) whole[(size_t) b] += window[i + reach] * own[(size_t) (e * kFineBands + nb)];
 
     for (int sweep = 0; sweep < 4; ++sweep)
+    {
+        double moved = 0.0;
         for (int m = 0; m < numMics; ++m)
         {
             if (! corrected[(size_t) m]) continue;
@@ -337,18 +363,12 @@ inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bo
             {
                 total[(size_t) b] = {};
                 for (int e = 0; e < kin; ++e)
-                    if (e != m + 1) total[(size_t) b] += pull[(size_t) (e * kFineBands + b)];
+                    if (e != m + 1) total[(size_t) b] += (e == 0 ? mainCounts : 1.0) * pull[(size_t) (e * kFineBands + b)];
             }
             for (int b = 0; b < kFineBands; ++b)
             {
-                double mine = 0.0, weights = 0.0, likeness = 0.0, lengths = 0.0;
-                for (int i = -reach; i <= reach; ++i)
-                    if (const int nb = b + i; nb >= 0 && nb < kFineBands && sb.has[nb])
-                    {
-                        mine += window[i + reach] * own[(size_t) ((m + 1) * kFineBands + nb)];
-                        weights += window[i + reach];
-                        lengths += window[i + reach] * std::abs (total[(size_t) nb]);
-                    }
+                share[(size_t) b] = {};
+                if (whole[(size_t) b] <= 0.0 || bandFrequency (b) > topHz) continue;
                 const auto read = [&] (int t)
                 {
                     std::complex<double> z {};
@@ -358,38 +378,102 @@ inline void solveSumPhase (const SumBands& sb, int numMics, const std::vector<bo
                     return z;
                 };
                 // Read flat first: that has the benefit of the doubt, a slope must do clearly better.
-                int slope = slopes / 2;
-                auto whole = read (slope);
-                const double level = std::abs (whole);
+                auto best = read (slopes / 2);
+                const double level = std::abs (best);
                 for (int t = 0; t < slopes; ++t)
-                    if (const auto z = read (t); t != slopes / 2 && std::abs (z) > 1.1 * level && std::abs (z) > std::abs (whole))
+                    if (const auto z = read (t); t != slopes / 2 && std::abs (z) > 1.1 * level && std::abs (z) > std::abs (best)) best = z;
+                // Two sounds with nothing in common still seem to have a little: what chance alone
+                // would show, from as many readings as there are, is not a likeness.
+                double mine = 0.0, readings = 0.0;
+                for (int i = -reach; i <= reach; ++i)
+                    if (const int nb = b + i; nb >= 0 && nb < kFineBands && sb.has[nb])
                     {
-                        whole = z;
-                        slope = t;
+                        mine += window[i + reach] * own[(size_t) ((m + 1) * kFineBands + nb)];
+                        readings += window[i + reach] * sb.averages[nb];
                     }
-                if (weights > 0.5 && mine > 0.0)
-                    for (int e = 0; e < kin; ++e)
-                    {
-                        if (e == m + 1) continue;
-                        std::complex<double> p {};
-                        double theirs = 0.0;
-                        for (int i = -reach; i <= reach; ++i)
-                            if (const int nb = b + i; nb >= 0 && nb < kFineBands && sb.has[nb])
-                            {
-                                p += lean[(size_t) ((slope * kFineBands + b) * (2 * reach + 1) + i + reach)] * pull[(size_t) (e * kFineBands + nb)];
-                                theirs += window[i + reach] * own[(size_t) (e * kFineBands + nb)];
-                            }
-                        if (theirs > 0.0) likeness = std::max (likeness, std::abs (p) / std::sqrt (mine * theirs));
-                    }
-                double amount = std::clamp ((likeness - alike) / (wholly - alike), 0.0, 1.0);
-                amount = amount * amount * (3.0 - 2.0 * amount);
-                double steady = lengths > 0.0 ? std::clamp ((std::abs (whole) / lengths - torn) / (agreed - torn), 0.0, 1.0) : 0.0;
-                amount *= steady * steady * (3.0 - 2.0 * steady);
-                // Turning the microphone by -arg(whole) makes what it shares with the rest add in full.
-                next[(size_t) b] = (float) (std::arg (whole) * amount);
+                if (readings > 0.0)
+                {
+                    const double chance = 3.0 * mainCounts * std::sqrt (mine * std::max (0.0, whole[(size_t) b] - mine) / readings), found = std::abs (best);
+                    best *= found > chance ? 1.0 - (chance / found) * (chance / found) : 0.0;
+                }
+                share[(size_t) b] = best / whole[(size_t) b]; // how much of the sum's power this microphone's angle decides
             }
-            std::copy (next.begin(), next.end(), out[(size_t) m].takeOut);
+            // The best curve from the bottom to the top (the shortest way through a grid of bands
+            // and angles): turning the microphone by -angle makes what it shares with the rest add.
+            const auto gives = [&] (int b, int a) { return (share[(size_t) b] * unit[a]).real() - still * (1.0 - unit[a].real()); };
+            for (int a = 0; a < angles; ++a) worth[(size_t) a] = gives (0, a);
+            for (int b = 1; b < kFineBands; ++b)
+            {
+                for (int a = 0; a < angles; ++a)
+                {
+                    double most = -1.0e30;
+                    int from = a;
+                    for (int c = 0; c < angles; ++c)
+                        if (const double v = worth[(size_t) c] - leap[std::abs (a - c)]; v > most) { most = v; from = c; }
+                    carried[(size_t) a] = most + gives (b, a);
+                    back[(size_t) (b * angles + a)] = from;
+                }
+                std::swap (worth, carried);
+            }
+            int at = (int) (std::max_element (worth.begin(), worth.end()) - worth.begin());
+            double curve[kFineBands];
+            for (int b = kFineBands - 1; b >= 0; --b)
+            {
+                curve[b] = 2.0 * kPi * at / angles;
+                if (b > 0) at = back[(size_t) (b * angles + at)];
+            }
+            // Between the steps of that grid: the same curve, eased to where it does best.
+            for (int b = 1; b < kFineBands; ++b) curve[b] = curve[b - 1] + std::remainder (curve[b] - curve[b - 1], 2.0 * kPi);
+            for (int pass = 0; pass < 40; ++pass)
+                for (int b = 0; b < kFineBands; ++b)
+                {
+                    const double strength = std::abs (share[(size_t) b]), angle = std::arg (share[(size_t) b]);
+                    double slope = strength * std::sin (angle - curve[b]) - still * std::sin (curve[b]), bend = strength + still;
+                    for (int nb : { b - 1, b + 1 })
+                        if (nb >= 0 && nb < kFineBands) { slope += 2.0 * haste * (curve[nb] - curve[b]); bend += 2.0 * haste; }
+                    curve[b] += slope / bend;
+                }
+            // Whole or not at all: a turn that is not worth making is not made by half either.
+            double brings = 0.0;
+            int counted = 0;
+            for (int b = 0; b < kFineBands; ++b)
+                if (whole[(size_t) b] > 0.0 && bandFrequency (b) >= 63.0 && bandFrequency (b) <= 4000.0)
+                {
+                    brings += (share[(size_t) b] * (std::polar (1.0, -curve[b]) - 1.0)).real();
+                    ++counted;
+                }
+            const bool worthIt = counted > 0 && 2.0 * 4.343 * brings / counted >= leastDb;
+            for (int b = 0; b < kFineBands; ++b)
+            {
+                const float turned = worthIt ? (float) std::remainder (curve[b], 2.0 * kPi) : 0.0f;
+                moved = std::max (moved, std::abs (std::polar (1.0, (double) turned) - std::polar (1.0, (double) out[(size_t) m].takeOut[b])));
+                out[(size_t) m].takeOut[b] = turned;
+            }
         }
+        if (moved < 0.01) break;
+    }
+}
+
+/** What a microphone's phase by frequency brings to the sum: decibels, every twelfth of an octave
+    from 63 Hz to 4 kHz counting the same, with everything else turned as it is. */
+inline double phaseGainDb (const SumBands& sb, const std::vector<SumTurn>& turns, int mic)
+{
+    std::vector<std::complex<double>> with ((size_t) sb.paths), without ((size_t) sb.paths);
+    double total = 0.0;
+    int count = 0;
+    for (int b = 0; b < kFineBands; ++b)
+    {
+        if (! sb.has[b] || bandFrequency (b) < 63.0 || bandFrequency (b) > 4000.0) continue;
+        for (int c = 0; c < sb.paths; ++c)
+        {
+            const int m = sb.mic[(size_t) c];
+            with[(size_t) c] = m >= 0 ? std::polar (1.0, -(double) turns[(size_t) m].takeOut[b]) : std::complex<double> (1.0, 0.0);
+            without[(size_t) c] = m == mic ? std::complex<double> (1.0, 0.0) : with[(size_t) c];
+        }
+        const double a = sb.power (b, with.data()), z = sb.power (b, without.data());
+        if (a > 0.0 && z > 0.0) { total += 10.0 * std::log10 (a / z); ++count; }
+    }
+    return count > 0 ? total / count : 0.0;
 }
 
 /** Cuts, register by register, in the manner of Clarity. */

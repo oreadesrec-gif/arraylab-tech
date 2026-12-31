@@ -701,6 +701,13 @@ bool Hub::solveSum()
         turnSignature = turning;
     }
 
+    // The same with every microphone taking part: what it would do is shown before it is asked for.
+    if (signature != offeredSignature || (int) sumOffered.size() != numMics)
+    {
+        solveSumPhase (sumBands, numMics, adjustable, sumOffered);
+        offeredSignature = signature;
+    }
+
     // The cuts that keep the balance, at full strength: worked out again only when something they
     // rest on has changed. How much of them is wanted is the user's to say, and costs nothing.
     auto wanted = turning;
@@ -756,6 +763,31 @@ bool Hub::solveSum()
         r.sumLagR = s.alignR;
         std::copy (std::begin (turn.takeOut), std::end (turn.takeOut), r.sumTakeOut);
         std::copy (std::begin (cut.db), std::end (cut.db), r.balanceDb);
+    }
+
+    // For the window: each microphone's turn, over its own range, and what it is worth.
+    for (int which = 0; which < 2; ++which)
+    {
+        auto shown = which == 0 ? sumOffered : sumTurns;
+        for (int m = 0; m < numMics; ++m)
+        {
+            const auto& st = slots[(size_t) micSlots[(size_t) m]].state;
+            const auto raw = shown[(size_t) m];
+            shapeCorrection (raw.takeOut, nullptr, st.phaseAmount, st.phaseLowHz, st.phaseHighHz, shown[(size_t) m].takeOut);
+        }
+        for (int m = 0; m < numMics; ++m)
+            if (corrected[(size_t) m] == (which == 1))
+            {
+                const double gain = phaseGainDb (sumBands, shown, m);
+                for (int i = 0; i < maxSlots; ++i)
+                    if (slotMic[i] == m)
+                    {
+                        auto& r = slots[(size_t) i].results;
+                        r.phaseKnown = true;
+                        r.phaseGainDb = gain;
+                        std::copy (std::begin (shown[(size_t) m].takeOut), std::end (shown[(size_t) m].takeOut), r.phaseTurns);
+                    }
+            }
     }
     return changed;
 }
@@ -1458,7 +1490,7 @@ void Hub::resetAnalysis()
         const juce::ScopedLock ml (modelLock);
         sumStretches.reset();
         sumModel.reset (0, 0.0);
-        sumSignature = turnSignature = balanceSignature = 0;
+        sumSignature = turnSignature = balanceSignature = offeredSignature = 0;
         balanceData = {};
         modelMatch = 0.0f;
     }
@@ -3667,6 +3699,7 @@ juce::ValueTree Hub::saveInstance (int slot) const
     mic.setProperty ("alignTo", (int) m.alignTo, nullptr);
     mic.setProperty ("strategy", (int) m.strategy, nullptr);
     mic.setProperty ("decision", 1, nullptr);
+    mic.setProperty ("phaseRange", 1, nullptr);
     mic.setProperty ("delayOn", m.delayOn, nullptr);  mic.setProperty ("polarityOn", m.polarityOn, nullptr);
     mic.setProperty ("phaseOn", m.phaseOn, nullptr);  mic.setProperty ("offsetMs", m.offsetMs, nullptr);
     mic.setProperty ("phaseAmount", m.phaseAmount, nullptr); mic.setProperty ("phaseRotation", m.phaseRotationDeg, nullptr);
@@ -3838,7 +3871,9 @@ void Hub::restoreInstance (int slot, const juce::ValueTree& t)
         m.delayOn = mic.getProperty ("delayOn", true);   m.polarityOn = mic.getProperty ("polarityOn", true);
         m.phaseOn = mic.getProperty ("phaseOn", false);  m.offsetMs = mic.getProperty ("offsetMs", 0.0);
         m.phaseAmount = mic.getProperty ("phaseAmount", 1.0); m.phaseRotationDeg = mic.getProperty ("phaseRotation", 0.0);
-        m.phaseLowHz = mic.getProperty ("phaseLow", 20.0); m.phaseHighHz = mic.getProperty ("phaseHigh", 2000.0);
+        m.phaseLowHz = mic.getProperty ("phaseLow", 20.0); m.phaseHighHz = mic.getProperty ("phaseHigh", 4000.0);
+        // Up to 2 kHz was the range of earlier versions, when next to nothing was done above it anyway.
+        if (! mic.hasProperty ("phaseRange") && std::abs (m.phaseHighHz - 2000.0) < 0.5) m.phaseHighHz = 4000.0;
         for (int r = 0; r < kNumRefs; ++r)
         {
             m.peakLocked[r] = mic.getProperty ("peakLocked" + juce::String (r), false);

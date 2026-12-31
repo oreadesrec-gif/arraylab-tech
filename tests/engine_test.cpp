@@ -592,6 +592,7 @@ static bool clarityCase()
 // checked against the sum itself; then the cuts that keep its balance, and the phase by frequency.
 static bool sumCase (const Fft& fft)
 {
+    bool ok2 = true;
     const int len = (int) (kRate * 30.0);
     const auto source = programme (len, 211), room = programme (len, 212), other = programme (len, 213), own = programme (len, 214);
     const auto lows = [] (const std::vector<float>& x)
@@ -727,7 +728,7 @@ static bool sumCase (const Fft& fft)
     // Two microphones as alike as can be, whose phase leaps from one twelfth of an octave to the
     // next (80 degrees one way, then the other), as through a room: following that would be a
     // filter that rings, and nothing is done. A phase that moves gently is followed.
-    const auto crafted = [] (bool leaping)
+    const auto crafted = [] (bool leaping, double likeness = 0.9, double steady = 0.0)
     {
         SumBands made;
         made.paths = 2;
@@ -735,12 +736,12 @@ static bool sumCase (const Fft& fft)
         for (auto& t : made.treated) t.assign ((size_t) (kFineBands * 4), {});
         for (int b = 12; b <= 96; ++b)
         {
-            const double angle = (leaping ? (b % 2 == 0 ? 80.0 : -80.0) : 20.0 * (b - 54) / 12.0) * kPi / 180.0;
+            const double angle = (leaping ? (b % 2 == 0 ? 80.0 : -80.0) : (steady != 0.0 ? steady : 20.0 * (b - 54) / 12.0)) * kPi / 180.0;
             made.has[b] = true;
             made.parts[b] = made.recorded[b] = 2.0;
             made.treated[0][made.at (b, 0, 0)] = made.treated[0][made.at (b, 1, 1)] = 1.0;
-            made.treated[0][made.at (b, 1, 0)] = std::polar (0.9, angle);
-            made.treated[0][made.at (b, 0, 1)] = std::polar (0.9, -angle);
+            made.treated[0][made.at (b, 1, 0)] = std::polar (likeness, angle);
+            made.treated[0][made.at (b, 0, 1)] = std::polar (likeness, -angle);
         }
         std::vector<SumTurn> found;
         solveSumPhase (made, 1, { true }, found);
@@ -753,6 +754,12 @@ static bool sumCase (const Fft& fft)
         leapMost = std::max (leapMost, (double) std::abs (leaping.takeOut[b]) * 180.0 / kPi);
         gentleOff = std::max (gentleOff, std::abs ((double) gentle.takeOut[b] * 180.0 / kPi - 20.0 * (b - 54) / 12.0));
     }
+    // A likeness of a fifth, as a spot and a distant pair often have in the mids of a real room, is
+    // still a likeness: a phase that stands at 100 degrees is taken out whole, not in part.
+    const auto faint = crafted (false, 0.2, 100.0);
+    double faintOff = 0.0;
+    for (int b = 24; b <= 84; ++b) faintOff = std::max (faintOff, std::abs ((double) faint.takeOut[b] * 180.0 / kPi - 100.0));
+    ok2 = report ("the sum, a faint likeness", faintOff < 6.0, "alike by 0.20 and 100 deg apart: taken out within %.1f deg", faintOff);
     // And a click through the filter of the gentle one stays a click: how long 90 % of it lasts
     // between 400 Hz and 1.6 kHz, against the same click untouched.
     const auto lasts = [&] (const float* correction)
@@ -794,7 +801,7 @@ static bool sumCase (const Fft& fft)
     report ("the sum, in phase", std::abs (found - wanted) < 12.0 && strangerTurn < 3.0, "a stage of %.0f deg at 300 Hz in a microphone's path: %.0f deg taken out of it; out of the stranger, %.1f",
             wanted, found, strangerTurn);
     return report ("the sum, unsmeared", leapMost < 3.0 && gentleOff < 6.0 && through < 1.15 * click,
-                   "a phase that leaps from band to band: %.1f deg followed; a gentle one: within %.1f deg, and a click lasts %.2f ms against %.2f", leapMost, gentleOff, through, click) && ok;
+                   "a phase that leaps from band to band: %.1f deg followed; a gentle one: within %.1f deg, and a click lasts %.2f ms against %.2f", leapMost, gentleOff, through, click) && ok && ok2;
 }
 
 // Claps, measured apart from the music: five of them in a room (each with a reflection and a

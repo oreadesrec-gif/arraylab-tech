@@ -8,6 +8,58 @@ namespace
 constexpr int rowHeight = 50, shortRow = 42, cardHeight = 78;
 }
 
+/** Phase by frequency, with what it does drawn on it: the rotation from 63 Hz to 5 kHz, a half
+    turn up or down. Faint while it is only on offer. */
+class PhaseButton : public juce::TextButton
+{
+public:
+    void set (bool isKnown, const float* takeOut, bool isWaiting)
+    {
+        known = isKnown; waiting = isWaiting;
+        most = 0.0; mostHz = 0.0;
+        for (int b = 0; b < kFineBands; ++b)
+        {
+            turn[b] = known ? std::remainder (-(double) takeOut[b], 2.0 * kPi) : 0.0;
+            if (const double hz = bandFrequency (b); hz >= 100.0 && hz <= 5000.0 && std::abs (turn[b]) > std::abs (most)) { most = turn[b]; mostHz = hz; }
+        }
+        repaint();
+    }
+    juce::String says() const { return juce::String (juce::roundToInt (most * 180.0 / kPi)) + ui::degree() + " at " + (mostHz >= 1000.0 ? juce::String (mostHz / 1000.0, 1) + " kHz" : juce::String (juce::roundToInt (mostHz)) + " Hz"); }
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        const bool on = getToggleState();
+        getLookAndFeel().drawButtonBackground (g, *this, findColour (on ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId), over, down);
+        const float alpha = isEnabled() ? 1.0f : 0.4f;
+        auto area = getLocalBounds().toFloat().reduced (5.0f, 3.0f);
+        if (! known || waiting)
+        {
+            g.setColour (ui::text.withAlpha (alpha));
+            g.setFont (juce::FontOptions (13.0f));
+            g.drawText (waiting ? "wait" : "Freq", area, juce::Justification::centred, false);
+            return;
+        }
+        g.setColour ((on ? juce::Colours::white : ui::dim).withAlpha (0.35f * alpha));
+        g.fillRect (area.getX(), area.getCentreY() - 0.5f, area.getWidth(), 1.0f);
+        juce::Path p;
+        float last = 0.0f;
+        bool any = false;
+        for (int b = 0; b < kFineBands; ++b)
+        {
+            const double hz = bandFrequency (b);
+            if (hz < 63.0 || hz > 5000.0) continue;
+            const float x = area.getX() + area.getWidth() * (float) (std::log (hz / 63.0) / std::log (5000.0 / 63.0)), y = area.getCentreY() - 0.5f * area.getHeight() * (float) (turn[b] / kPi);
+            if (! any || std::abs (y - last) > 0.5f * area.getHeight()) p.startNewSubPath (x, y); else p.lineTo (x, y);
+            last = y; any = true;
+        }
+        g.setColour ((on ? juce::Colours::white : ui::warn.withAlpha (0.75f)).withMultipliedAlpha (alpha));
+        g.strokePath (p, juce::PathStrokeType (1.6f));
+    }
+
+private:
+    bool known = false, waiting = false;
+    double turn[kFineBands] {}, most = 0.0, mostHz = 0.0;
+};
+
 //==============================================================================
 void RegisterMeter::paint (juce::Graphics& g)
 {
@@ -51,19 +103,19 @@ StripView::Columns::Columns (int width)
     on = take (34, 10);
     delayIn = take (18, 2);
     sides = take (32, 4);
-    delay = take (150 + spare * 4 / 10, 4);
+    delay = take (150 + spare * 3 / 10, 4);
     nudge = take (22, 6);
-    treat = take (60, 12);
+    treat = take (54, 10);
     polarityIn = take (18, 2);
     flip = take (28, 10);
     turnIn = take (18, 2);
-    turn = take (68 + spare * 2 / 10, 4);
+    turn = take (62 + spare * 2 / 10, 4);
     measured = take (44, 4);
-    byFreq = take (42, 10);
-    cuts = take (62, 10);
+    byFreq = take (78 + spare / 10, 8);
+    cuts = take (52, 8);
     result = take (70 + spare / 10, 6);
-    solo = take (38, 3);
-    lock = take (38, 0);
+    solo = take (36, 3);
+    lock = take (36, 0);
 }
 
 //==============================================================================
@@ -110,7 +162,7 @@ public:
 
         treat.onClick = [this] { treatMenu(); };
         for (auto* b : { &treat, &measured, &minus, &plus }) addAndMakeVisible (*b);
-        for (auto* b : { &on, &flip, &solo, &lock, &byFreq, &sides })
+        for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &on, &flip, &solo, &lock, &byFreq, &sides })
         {
             b->setClickingTogglesState (true);
             addAndMakeVisible (*b);
@@ -154,7 +206,6 @@ public:
         lock.setTooltip ("Keep this measurement: Analyze and Reset leave it alone.");
         solo.setTooltip ("Hear only this microphone and the main array.");
         flip.setTooltip ("Turn the polarity over.");
-        byFreq.setTooltip ("Phase by frequency: turned, band by band, towards everything else in the mix, only where it is like something else there.");
         on.onClick = [this] { edit ([this] (MicState& m) { m.enabled = on.getToggleState(); }); };
         flip.onClick = [this] { edit ([] (MicState& m) { m.flip = ! m.flip; }); };
         lock.onClick = [this] { edit ([this] (MicState& m) { m.measureLocked = lock.getToggleState(); }); };
@@ -276,7 +327,13 @@ public:
                              : "Measured: a turn of " + degrees + " at " + juce::String (juce::roundToInt (suggestedPivot)) + " Hz, with the delay moved by " + juce::String (suggestedTrim, 3)
                                    + " ms, takes this mic's sum with the main array from " + signedDb (best.gainDb) + " to " + signedDb (best.withTurnDb) + ". Click to use it.");
         byFreq.setToggleState (m.phaseOn, juce::dontSendNotification);
-        byFreq.setButtonText (m.phaseOn && a.phaseTaps == 0 ? "wait" : "Freq");
+        const auto& found = info.results;
+        byFreq.set (found.phaseKnown || a.phaseTaps > 0, found.phaseKnown ? found.phaseTurns : a.correction, m.phaseOn && a.phaseTaps == 0);
+        byFreq.setTooltip ("Phase by frequency: the microphone turned, band by band, towards the main array and everything else in the mix."
+                           + (found.phaseKnown ? (m.phaseOn ? juce::String (" In use: as much as ") : juce::String (" On offer: as much as ")) + byFreq.says() + ", and the whole sum "
+                                                     + (m.phaseOn ? "gains " : "would gain ") + signedDb (found.phaseGainDb, 2) + " on average from 63 Hz to 4 kHz."
+                                               : juce::String (" Analyse the music to see what it would do."))
+                           + " The curve shows the rotation, a half turn up or down; Detail writes it out in degrees.");
         solo.setToggleState (soloSlot == slot, juce::dontSendNotification);
         lock.setToggleState (m.measureLocked, juce::dontSendNotification);
         std::copy (std::begin (a.clarityDb), std::end (a.clarityDb), cutsDb);
@@ -466,7 +523,8 @@ private:
     juce::String title, subtitle, gainText, howText;
     juce::Slider delay[2], turn;
     ui::Lamp delayIn, polarityIn, turnIn;
-    juce::TextButton measured, byFreq { "Freq" }, treat { "Auto" }, sides { "L R" };
+    PhaseButton byFreq;
+    juce::TextButton measured, treat { "Auto" }, sides { "L R" };
     juce::TextButton on { "On" }, minus { "-" }, plus { "+" }, flip { juce::String::fromUTF8 ("\xc3\x98") }, solo { "Solo" }, lock { "Lock" };
 };
 
@@ -525,6 +583,18 @@ StripView::StripView (Hub& h) : hub (h)
     useLevels.setTooltip ("Reckon with the levels the mix bus hears now. It is also done at each Stop of the analysis.");
     useLevels.onClick = [this] { hub.useMixLevels(); };
     addChildComponent (useLevels);
+    allPhase.setTooltip ("Phase by frequency on every microphone at once, or on none.");
+    allPhase.onClick = [this]
+    {
+        for (auto& m : hub.snapshot())
+            if (isMic (m.state.role))
+            {
+                auto state = hub.getMic (m.index);
+                state.phaseOn = ! allTurned;
+                hub.setMic (m.index, state);
+            }
+    };
+    addAndMakeVisible (allPhase);
 }
 
 StripView::~StripView() = default;
@@ -567,6 +637,11 @@ void StripView::update (const juce::Array<MicInfo>& mics, const Scene& scene, in
         content.addAndMakeVisible (rows.add (new Row (hub, [this] (int slot) { if (onSelect) onSelect (slot); })));
     while (rows.size() > list.size())
         rows.removeLast();
+
+    allTurned = false;
+    for (auto& m : mics) if (isMic (m.state.role)) allTurned = true;
+    for (auto& m : mics) if (isMic (m.state.role)) allTurned &= m.state.phaseOn;
+    allPhase.setButtonText (allTurned ? "Freq: none" : "Freq: all");
 
     const int solo = hub.solo();
     for (int i = 0; i < list.size(); ++i)
@@ -614,6 +689,8 @@ void StripView::resized()
     int y = 0;
     for (auto* r : rows) { r->setBounds (0, y, w, r->wantedHeight()); y += r->wantedHeight(); }
     content.setSize (w, y);
+    const Columns c (w);
+    allPhase.setBounds (c.byFreq.getStart(), cardHeight + 8, c.byFreq.getLength(), 18);
 }
 
 void StripView::paint (juce::Graphics& g)
@@ -632,7 +709,6 @@ void StripView::paint (juce::Graphics& g)
     title (c.polarityIn, "Polarity", 34);
     title (c.turnIn, "Phase turn", 50);
     title (c.measured, "best");
-    title (c.byFreq, "by freq", 8);
     title (c.cuts, "taken off");
     title (c.result, "Sum gains");
     title (c.solo, "Hear");

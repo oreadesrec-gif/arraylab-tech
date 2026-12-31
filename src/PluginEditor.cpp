@@ -89,7 +89,7 @@ ArrayLabEditor::ArrayLabEditor (ArrayLabProcessor& p)
 
     setWantsKeyboardFocus (true);
     setResizable (true, true);
-    setResizeLimits (1380, 600, 2800, 1900);
+    setResizeLimits (1396, 600, 2800, 1900);
     setSize (1440, 860);
     startTimerHz (10);
     timerCallback();
@@ -295,7 +295,7 @@ juce::String ArrayLabEditor::buildReport() const
         for (int c = 0; c < Clarity::numBands; ++c) text << (c > 0 ? "/" : "") << juce::String (v[c], decimals);
         return text;
     };
-    s << "ArrayLab 1.7 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
+    s << "ArrayLab 1.8 | host: " << juce::PluginHostType().getHostDescription() << " | " << status.getText() << "\n";
     s << "all tracks delayed by " << juce::String (hub.sessionShiftMs(), 3) << " ms, main leads by " << juce::String (scene.leadMs, 1) << " ms, clarity " << juce::String (scene.clarity * 100.0, 0) << " %, balance " << juce::String (scene.balance * 100.0, 0) << " %";
     if (const auto found = hub.getBalance(); found.valid)
     {
@@ -338,6 +338,13 @@ juce::String ArrayLabEditor::buildReport() const
               << (m.state.timeDifference ? " SPLIT" : "") << (m.results.sides.valid ? " sides L " + juce::String (1000.0 * m.results.sides.lag[0] / m.sampleRate, 3) + " R " + juce::String (1000.0 * m.results.sides.lag[1] / m.sampleRate, 3)
                                                                                           + "ms " + juce::String (m.results.sides.gainDb, 2) + "/" + juce::String (m.results.sides.togetherDb, 2) : juce::String())
               << " share " << juce::String (m.state.balanceShare, 2) << "/" << juce::String (m.state.clarityShare, 2)
+              << " phase " << (m.state.phaseOn ? "ON " : "off ") << [&]
+                 {
+                     juce::String t;
+                     for (double hz : { 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0 })
+                         t << juce::String (juce::roundToInt (-m.results.phaseTurns[(int) std::lround (bandPosition (hz))] * 180.0 / kPi)) << "/";
+                     return m.results.phaseKnown ? t + "deg " + juce::String (m.results.phaseGainDb, 2) + "dB" : juce::String ("unknown");
+                 }()
               << " cuts " << perBand (m.applied.clarityDb, 1) << " repeats " << perBand (b.repeats, 2)
               << " = " << juce::String (std::abs (1000.0 * b.lag / m.sampleRate) * 0.001 * speedOfSound (scene.tempC), 2) << "m"
               << " strategy " << (int) m.state.strategy << (b.adviseStay ? " ADVISES-STAY" : "") << " inUse " << (int) m.applied.inUse << (m.state.manualDelay ? " BY-HAND " + juce::String (m.state.manualDelayMs, 3) + "ms" : juce::String())

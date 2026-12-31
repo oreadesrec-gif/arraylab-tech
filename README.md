@@ -3,7 +3,7 @@
 Time and phase alignment of spot, outrigger and ambience microphones against a
 main pair or Decca tree, measured on the music itself. VST3, aimed at Pyramix.
 
-## Status: 1.7
+## Status: 1.8
 
 One instance per track, one shared window with five views.
 
@@ -51,12 +51,16 @@ One instance per track, one shared window with five views.
   gain given to each (to within a hundredth of a decibel of the sum itself, in
   the tests). Two things follow from it.
 - **Phase by frequency that leaves a click a click**: each microphone is turned
-  towards everything else in the mix, a third of an octave at a time, only
-  where it is like something else there and where its phase agrees with itself;
-  a small leftover delay is followed as a slope. A correction that leaps from
-  band to band is a filter that rings: on the first real take a click came out
-  of the old one spread over 5 to 8 ms between 500 Hz and 1 kHz, and comes out
-  of this one as it went in.
+  towards the main array, which counts double, and everything else in the mix.
+  The phase is read a third of an octave at a time, then the whole curve is
+  chosen at once: the one that adds most to the sum while moving gently with
+  frequency. (1.5 to 1.7 scaled the angle down wherever two microphones were
+  not strongly alike, which in a hall is nearly everywhere above 300 Hz: next
+  to nothing was turned.) Checked on the first real take by working it out on
+  one half and measuring on music it never heard: bumps and dips go from 1.5 to
+  0.9 dB, and a click lasts as long as before to within a millisecond
+  above 125 Hz. The rotation is drawn on every strip, and written out in Detail,
+  before it is switched on; a turn worth less than 0.05 dB is not made.
 - **Balance**: lined up and in phase, microphones add up more where they are
   alike, mostly in the lows: the sum gains weight there (3 dB under 250 Hz on
   that take). Coherence comes first; how much of that excess is taken back off

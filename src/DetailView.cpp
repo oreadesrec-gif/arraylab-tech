@@ -238,7 +238,7 @@ void DetailView::paint (juce::Graphics& g)
     auto caption = juce::Rectangle<float> (12.0f, correlationArea.getBottom() + 26.0f, (float) getWidth() - 24.0f, 34.0f);
     g.setColour (ui::dim);
     g.setFont (juce::FontOptions (12.5f));
-    juce::String zoneText = "Bottom: phase against the main array, by frequency. Grey: measured, once the delay is set. Blue: after correction. Orange, dashed, with figures: the rotation applied. Green strip: trust.";
+    juce::String zoneText = "Bottom: phase against the main array, by frequency. Grey: measured, once the delay is set. Blue: after correction. Orange, dashed, with figures: the rotation applied, or on offer. Green strip: trust.";
     g.drawText (zoneText, caption.removeFromTop (16.0f), juce::Justification::left, false);
     if (const auto& z = mic.results.zones[ref]; z.valid)
     {
@@ -317,16 +317,21 @@ void DetailView::paint (juce::Graphics& g)
     }
     g.setColour (ui::dim);
     g.strokePath (before, juce::PathStrokeType (1.5f));
-    if (correcting)
+    const bool offered = ! mic.state.phaseOn && mic.applied.ref == ref && mic.results.phaseKnown && ! stage.active;
+    if (correcting || offered)
     {
-        g.setColour (ui::accent);
-        g.strokePath (after, juce::PathStrokeType (2.0f));
+        if (correcting)
+        {
+            g.setColour (ui::accent);
+            g.strokePath (after, juce::PathStrokeType (2.0f));
+        }
 
         // What is done to get there: the rotation applied at each frequency (the correction by
         // frequency and the phase turn together), drawn in orange and written out octave by octave.
         const auto applied = [&] (int b)
         {
-            return wrapPhase (phaseTurnAt (stage, bandFrequency (b), sr) - (mic.applied.phaseTaps > 0 ? mic.applied.correction[b] : 0.0f));
+            return offered ? wrapPhase (-mic.results.phaseTurns[b])
+                           : wrapPhase (phaseTurnAt (stage, bandFrequency (b), sr) - (mic.applied.phaseTaps > 0 ? mic.applied.correction[b] : 0.0f));
         };
         juce::Path turned;
         float last = 0.0f;
@@ -337,7 +342,7 @@ void DetailView::paint (juce::Graphics& g)
             if (! any || std::abs (y - last) > plot.getHeight() * 0.5f) turned.startNewSubPath (x, y); else turned.lineTo (x, y);
             last = y; any = true;
         }
-        g.setColour (ui::warn);
+        g.setColour (ui::warn.withAlpha (offered ? 0.6f : 1.0f));
         const float dashes[2] = { 5.0f, 4.0f };
         juce::Path dashed;
         juce::PathStrokeType (1.5f).createDashedStroke (dashed, turned, dashes, 2);
@@ -350,6 +355,12 @@ void DetailView::paint (juce::Graphics& g)
             g.drawText ((degrees > 0 ? "+" : "") + juce::String (degrees) + juce::String::fromUTF8 ("\xc2\xb0"),
                         juce::Rectangle<float> (xOf (f) - 24.0f, plot.getY() + 3.0f, 48.0f, 14.0f), juce::Justification::centred, false);
         }
+        g.setColour (ui::text);
+        g.setFont (juce::FontOptions (12.0f));
+        g.drawText (offered ? "On offer: these rotations would bring the whole sum " + ui::signedDb (mic.results.phaseGainDb, 2) + ". Press Freq on the strip to use them."
+                            : "Turned towards the whole sum, the main array counting double: the blue line need not end at zero."
+                                  + (mic.state.phaseOn && mic.results.phaseKnown ? "  The sum: " + ui::signedDb (mic.results.phaseGainDb, 2) + "." : juce::String()),
+                    plot.reduced (10.0f, 6.0f).removeFromBottom (16.0f), juce::Justification::right, false);
     }
     else
     {
